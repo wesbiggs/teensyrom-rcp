@@ -26,7 +26,7 @@ CIA2_PORTA, COLOR_RAM = 0xDD00, 0xD800
 
 
 def reg(tr, addr):
-    return tr.read_mem(addr, 1)[0]
+    return tr.read_vic(addr) if 0xD000 <= addr < 0xD400 else tr.read_mem(addr, 1)[0]
 
 
 def capture(tr, warn):

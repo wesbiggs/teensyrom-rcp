@@ -131,10 +131,23 @@ def main():
         # (lower/upper-case set); ansi_row still swaps colors for reverse video
         dump.to_ascii = lambda code, lower: chr(0xEE00 + (0x100 if lower else 0) + (code & 0x7F))
 
+    case = {"shown": None, "last": None}  # charset drawn, and the one read for the previous frame
+
+    def charset(memctl):
+        """Lower-case set? With auto, switch only once two frames in a row agree, so a bad
+        $D018 read that slips past read_vic doesn't flash the screen in the other case."""
+        if a.charset != "auto":
+            return a.charset == "lower"
+        lower = bool(memctl & 0x02)
+        if case["shown"] is None or lower == case["last"]:
+            case["shown"] = lower
+        case["last"] = lower
+        return case["shown"]
+
     def snapshot(tr):
-        if tr.read_mem(dump.VIC_CTRL1, 1)[0] & 0x20:
+        if tr.read_vic(dump.VIC_CTRL1) & 0x20:
             raise ScreenError("VIC is in bitmap mode; not a text screen")
-        memctl = tr.read_mem(dump.VIC_MEMCTL, 1)[0]
+        memctl = tr.read_vic(dump.VIC_MEMCTL)
         bank = 3 - (tr.read_mem(dump.CIA2_PORTA, 1)[0] & 0x03)
         addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
         if 0xD000 <= addr < 0xE000:
@@ -142,14 +155,14 @@ def main():
         n = dump.COLS * dump.ROWS
         screen = tr.read_mem(addr, n)
         colors = tr.read_mem(dump.COLOR_RAM, n)
-        bg = tr.read_mem(dump.BG_COLOR, 1)[0] & 0x0F
-        lower = bool(memctl & 0x02) if a.charset == "auto" else a.charset == "lower"
+        bg = tr.read_vic(dump.BG_COLOR) & 0x0F
+        lower = charset(memctl)
         rows = []
         for r in range(dump.ROWS):
             sl = slice(r * dump.COLS, (r + 1) * dump.COLS)
             rows.append(dump.ansi_row(screen[sl], colors[sl], bg, lower, not a.no_background))
         if a.hb or a.vb:
-            rows = add_border(rows, tr.read_mem(BORDER_COLOR, 1)[0] & 0x0F)
+            rows = add_border(rows, tr.read_vic(BORDER_COLOR) & 0x0F)
         return rows
 
     def add_border(rows, color):

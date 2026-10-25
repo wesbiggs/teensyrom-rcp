@@ -441,6 +441,22 @@ def _read_mem(self, addr, length):
     return out
 
 
+VIC_READS = 3
+
+
+def _read_vic(self, addr):
+    """Read one VIC-II register ($D000-$D3FF), working around bad TR+ DMA reads.
+
+    The TR+ sometimes returns VIC registers with extra bits set (seen mostly on the even
+    registers $D000-$D018, worst on $D018: ~6% of single-byte reads), never with bits
+    cleared, so AND several single-byte reads together.
+    """
+    v = 0xFF
+    for _ in range(VIC_READS):
+        v &= self.read_mem(addr, 1)[0]
+    return v
+
+
 def _write_mem(self, addr, data):
     """DMA-write C64 memory (TR+ only)."""
     _check_range(addr, len(data))
@@ -468,6 +484,7 @@ TR.reset = _reset
 TR.version = _version
 TR.pause = _pause
 TR.read_mem = _read_mem
+TR.read_vic = _read_vic
 TR.write_mem = _write_mem
 
 

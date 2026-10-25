@@ -83,10 +83,10 @@ def main():
     a = ap.parse_args()
     try:
         with TR(*split_host(a.host)) as tr:
-            if tr.read_mem(VIC_CTRL1, 1)[0] & 0x20:
+            if tr.read_vic(VIC_CTRL1) & 0x20:
                 print("trscreendump: VIC is in bitmap mode; not a text screen", file=sys.stderr)
                 return 1
-            memctl = tr.read_mem(VIC_MEMCTL, 1)[0]
+            memctl = tr.read_vic(VIC_MEMCTL)
             bank = 3 - (tr.read_mem(CIA2_PORTA, 1)[0] & 0x03)
             addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
             if 0xD000 <= addr < 0xE000:
@@ -96,7 +96,7 @@ def main():
             screen = tr.read_mem(addr, COLS * ROWS)
             if a.ansi:
                 colors = tr.read_mem(COLOR_RAM, COLS * ROWS)
-                bg = tr.read_mem(BG_COLOR, 1)[0] & 0x0F
+                bg = tr.read_vic(BG_COLOR) & 0x0F
             lower = bool(memctl & 0x02) if a.charset == "auto" else a.charset == "lower"
     except TRError as e:
         print(f"trscreendump: {e}", file=sys.stderr)
