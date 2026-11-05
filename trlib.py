@@ -5,6 +5,7 @@ Tokens/fields are sent big-endian; replies from the TR are little-endian.
 """
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -195,7 +196,7 @@ class TR:
         entries = []
         for line in data[:-2].decode("utf-8", "replace").splitlines():
             if line.strip():
-                entries.append(json.loads(line))
+                entries.append(_parse_entry(line))
         return entries
 
     def list_all(self, drive, path, page=200):
@@ -208,6 +209,24 @@ class TR:
             if len(entries) < page:
                 return out
             skip += page
+
+
+# The firmware doesn't escape quotes in names, so a tr: menu item like LOAD"*",8,1
+# yields invalid JSON. Its lines have a fixed shape, so recover the name greedily.
+_ENTRY_RE = re.compile(r'^\{"type":"(\w+)","name":"(.*)"(?:,"size":(\d+))?\}$')
+
+
+def _parse_entry(line):
+    try:
+        return json.loads(line)
+    except ValueError:
+        m = _ENTRY_RE.match(line.strip())
+        if not m:
+            raise TRError(f"unparseable listing line: {line!r}") from None
+        entry = {"type": m[1], "name": m[2]}
+        if m[3] is not None:
+            entry["size"] = int(m[3])
+        return entry
 
 
 GET_FILE = 0x64B0
