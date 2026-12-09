@@ -109,7 +109,7 @@ Ranges must fit within `$0000`-`$FFFF`. Writes are sent in 4 KB chunks; reads in
 
 ### Live monitor (TR+ only)
 
-`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
+`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-S N] [--no-image] [-c auto|upper|lower]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
 
 | Key | Effect |
 |---|---|
@@ -130,7 +130,7 @@ Ranges must fit within `$0000`-`$FFFF`. Writes are sent in 4 KB chunks; reads in
 
 Options: `-b` omits the background color, `--hb N` and `--vb N` add N border columns or rows around the screen in the border color (`$D020`), `-g` shows every character as its C64 Pro Mono glyph (needs that font in your terminal), and `-c` forces the upper or lower character set instead of reading it from the VIC.
 
-If the screen can't be shown (the VIC is in bitmap mode, or the screen sits under I/O), `trmon` displays the reason in place of the screen and keeps going. After a bad reply or a reset it reconnects on its own. Keyboard input uses the KERNAL keyboard buffer, so it only works while the C64 is running something that reads the keyboard through the KERNAL.
+In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot` does and shows it as a picture using the iTerm2 inline-image escape (`OSC 1337;File=`, supported by iTerm2, WezTerm and some others; under tmux it needs passthrough). The picture is scaled to fit the terminal window and redrawn only when it changes; `--hb`/`--vb` add the border around it, `-S N` sets the PNG pixel scale (default 3), and `--no-image` turns this off. When the C64 returns to text mode, the text screen comes back. If the screen can't be shown (the screen or bitmap sits under I/O, extended-color bitmap mode, or `--no-image`), `trmon` displays the reason in place of the screen and keeps going. After a bad reply or a reset it reconnects on its own. Keyboard input uses the KERNAL keyboard buffer, so it only works while the C64 is running something that reads the keyboard through the KERNAL.
 
 **Warning:** `trmon` doesn't play well with the TR+ launching programs, possibly because the necessary PEEKs steal too many cycles. Exit `trmon` and use `trrun` instead, or try `Ctrl-J` or `Ctrl-\ <key>` with the `-d` option as noted above.
 

@@ -25,6 +25,10 @@ VIC_CTRL1, VIC_CTRL2, VIC_MEMCTL, BG_COLOR = 0xD011, 0xD016, 0xD018, 0xD021
 CIA2_PORTA, COLOR_RAM = 0xDD00, 0xD800
 
 
+class CaptureError(TRError):
+    """The screen can't be captured as a picture; the connection itself is fine."""
+
+
 def reg(tr, addr):
     return tr.read_vic(addr) if 0xD000 <= addr < 0xD400 else tr.read_mem(addr, 1)[0]
 
@@ -32,9 +36,9 @@ def reg(tr, addr):
 def capture(tr, warn):
     ctrl1, ctrl2 = reg(tr, VIC_CTRL1), reg(tr, VIC_CTRL2)
     if not ctrl1 & 0x20:
-        raise TRError("VIC is in text mode, not bitmap mode (use trscreendump)")
+        raise CaptureError("VIC is in text mode, not bitmap mode (use trscreendump)")
     if ctrl1 & 0x40:
-        raise TRError("extended-color bitmap mode is not a valid picture mode")
+        raise CaptureError("extended-color bitmap mode is not a valid picture mode")
     multicolor = bool(ctrl2 & 0x10)
     memctl = reg(tr, VIC_MEMCTL)
     bank = (3 - (reg(tr, CIA2_PORTA) & 0x03)) * 0x4000
@@ -42,11 +46,11 @@ def capture(tr, warn):
     screen = bank + ((memctl >> 4) & 0x0F) * 0x400
 
     if bank in (0x0000, 0x8000) and bitmap == bank:
-        raise TRError(f"bitmap at ${bitmap:04x}: the VIC sees character ROM at +$1000, can't capture")
+        raise CaptureError(f"bitmap at ${bitmap:04x}: the VIC sees character ROM at +$1000, can't capture")
     for name, start, size in (("bitmap", bitmap, 8000), ("screen", screen, 1000)):
         end = start + size
         if start < 0xE000 and end > 0xD000:
-            raise TRError(f"{name} at ${start:04x} is under I/O; can't read it")
+            raise CaptureError(f"{name} at ${start:04x} is under I/O; can't read it")
         if (start < 0xC000 and end > 0xA000) or end > 0xE000:
             warn(f"{name} at ${start:04x} overlaps ROM space; data may be ROM, not the picture")
 

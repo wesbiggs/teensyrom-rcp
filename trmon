@@ -14,8 +14,13 @@ Quit with Ctrl-].
 --hb N adds N border columns left and right of the screen (horizontal), --vb N adds N border
 rows above and below (vertical), drawn in the border color ($D020). Both default to 0 (no border).
 -g shows every character as its C64 Pro Mono glyph (needs that font in the terminal).
+In hires or multicolor bitmap mode the screen is captured as trscreenshot does and shown as a
+picture with the iTerm2 inline-image escape (OSC 1337; iTerm2, WezTerm and others support it),
+scaled to fit the terminal; it's redrawn only when it changes. -S sets the PNG pixel scale
+(default 3). --no-image shows a one-line message for bitmap mode instead.
 """
 import argparse
+import base64
 import importlib.machinery
 import importlib.util
 import os
@@ -28,9 +33,27 @@ import tty
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here)
 from trlib import TR, TRError, split_host  # noqa: E402
+import c64img  # noqa: E402
 
 class ScreenError(TRError):
     """The C64 is in a state we can't show; the connection itself is fine."""
+
+
+class Bitmap:
+    """A captured bitmap screen: key identifies the picture, png() renders it (lazily)."""
+
+    def __init__(self, kind, data, border, pad_x, pad_y):
+        self.kind, self.data, self.border, self.pad_x, self.pad_y = kind, data, border, pad_x, pad_y
+        self.key = (kind, data, border)
+
+    def png(self, scale):
+        rows = c64img.decode(self.kind, self.data)
+        if self.pad_x or self.pad_y:
+            side = [self.border] * self.pad_x
+            rows = [side + r + side for r in rows]
+            edge = [[self.border] * len(rows[0])] * self.pad_y
+            rows = edge + rows + edge
+        return c64img.png_bytes(rows, scale, level=6)
 
 
 def _load(name):
@@ -114,11 +137,17 @@ def main():
     ap.add_argument("--vb", type=int, default=0, metavar="N", help="border rows above and below (default 0)")
     ap.add_argument("-g", "--glyphs", action="store_true",
                     help="use the C64 Pro Mono private-use glyphs (U+EE00/U+EF00) for every character")
+    ap.add_argument("-S", "--image-scale", type=int, default=3, metavar="N",
+                    help="PNG pixel scale for bitmap screens (default 3)")
+    ap.add_argument("--no-image", action="store_true",
+                    help="don't show bitmap screens as inline images, just say so")
     ap.add_argument("-c", "--charset", choices=["auto", "upper", "lower"], default="auto")
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     if a.disconnect_wait < 0:
         ap.error("--disconnect-wait must not be negative")
+    if a.image_scale < 1:
+        ap.error("--image-scale must be at least 1")
     if a.hb < 0 or a.vb < 0:
         ap.error("--hb and --vb must not be negative")
     if not sys.stdin.isatty():
@@ -126,6 +155,7 @@ def main():
         return 1
 
     dump = _load("trscreendump")
+    shot = _load("trscreenshot")
     if a.glyphs:
         # C64 Pro Mono maps screen code N to U+EE00+N (upper-case/graphics set) or U+EF00+N
         # (lower/upper-case set); ansi_row still swaps colors for reverse video
@@ -146,7 +176,14 @@ def main():
 
     def snapshot(tr):
         if tr.read_vic(dump.VIC_CTRL1) & 0x20:
-            raise ScreenError("VIC is in bitmap mode; not a text screen")
+            if a.no_image:
+                raise ScreenError("VIC is in bitmap mode; not a text screen")
+            try:
+                kind, data, _, _ = shot.capture(tr, lambda m: None)
+            except shot.CaptureError as e:
+                raise ScreenError(str(e))
+            border = tr.read_vic(BORDER_COLOR) & 0x0F if a.hb or a.vb else 0
+            return Bitmap(kind, data, border, a.hb * 8, a.vb * 8)
         memctl = tr.read_vic(dump.VIC_MEMCTL)
         bank = 3 - (tr.read_mem(dump.CIA2_PORTA, 1)[0] & 0x03)
         addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
@@ -184,6 +221,7 @@ def main():
             out.write("\x1b[?1049h\x1b[?25l\x1b[2J")  # alternate screen, hide cursor
             armed = False  # Ctrl-\\ pressed: the next key is sent, then disconnect
             broken = False  # connection suspect (after a reset or a bad reply): reconnect first
+            shown = None  # what's on screen: None (text) or (picture key, terminal size)
             while True:
                 rows = None
                 for attempt in range(2):
@@ -200,10 +238,23 @@ def main():
                         # e.g. "unexpected reply": the reply stream is out of step, so start over
                         broken = True
                         rows = [str(e)]
-                # raw mode: need explicit CR; erase to end of line so shorter rows leave no
-                # residue; no newline after the last row so the frame is exactly 40x25
-                frame = "\x1b[H" + "\r\n".join(r + "\x1b[K" for r in rows) + "\x1b[0m\x1b[J"
-                out.write(frame)
+                if isinstance(rows, Bitmap):
+                    cols, lines = os.get_terminal_size(out.fileno())
+                    key = (rows.key, cols, lines)
+                    if key != shown:
+                        png = rows.png(a.image_scale)
+                        # fit the window, one line short so the cursor after the image can't scroll it
+                        out.write("\x1b[0m\x1b[2J\x1b[H\x1b]1337;File=inline=1;size=%d;width=%d;height=%d;"
+                                  "preserveAspectRatio=1:%s\x07"
+                                  % (len(png), cols, max(1, lines - 1), base64.b64encode(png).decode()))
+                        shown = key
+                else:
+                    # raw mode: need explicit CR; erase to end of line so shorter rows leave no
+                    # residue; no newline after the last row so the frame is exactly 40x25
+                    clear = "\x1b[2J" if shown else ""  # a picture was up: wipe it first
+                    shown = None
+                    frame = clear + "\x1b[H" + "\r\n".join(r + "\x1b[K" for r in rows) + "\x1b[0m\x1b[J"
+                    out.write(frame)
                 out.flush()
                 if not select.select([fd], [], [], a.timeout)[0]:
                     continue
@@ -229,6 +280,7 @@ def main():
                         pass
                     tr.close()
                     out.write("\x1b[H\x1b[0mdisconnected, reconnecting...\x1b[K")
+                    shown = None  # the message is over the picture: redraw it
                     out.flush()
                     time.sleep(a.disconnect_wait)
                     broken = True  # reconnect before the next redraw

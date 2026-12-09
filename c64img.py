@@ -62,18 +62,23 @@ def decode(kind, data):
     return rows
 
 
-def write_png(path, rows, scale=3):
+def png_bytes(rows, scale=3, level=9):
+    """Encode palette-index rows as an 8-bit indexed PNG, each pixel scale x scale."""
     width, height = len(rows[0]) * scale, len(rows) * scale
     raw = bytearray()
     for row in rows:
-        line = b"".join(bytes(PALETTE[c]) * scale for c in row)
+        line = bytes(c for c in row for _ in range(scale)) if scale > 1 else bytes(row)
         raw += (b"\x00" + line) * scale
 
     def chunk(tag, body):
         c = tag + body
         return struct.pack(">I", len(body)) + c + struct.pack(">I", zlib.crc32(c) & 0xFFFFFFFF)
 
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0))
+    png += chunk(b"PLTE", b"".join(bytes(c) for c in PALETTE))
+    return png + chunk(b"IDAT", zlib.compress(bytes(raw), level)) + chunk(b"IEND", b"")
+
+
+def write_png(path, rows, scale=3):
     with open(path, "wb") as f:
-        f.write(png)
+        f.write(png_bytes(rows, scale))
