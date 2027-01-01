@@ -13,10 +13,11 @@ while that waits for a key), because those are never halfway through with the VD
 registers, and read_screen() puts back the interrupt vector and the RAM it used ($0B00-$0DFF, the tape and RS-232
 buffers). A program that has its own code there can crash.
 """
+import sys
 import time
 from collections import namedtuple
 
-from trlib import TRError
+from trlib import TR, TRError
 
 COLUMNS_FLAG = 0x00D7  # the KERNAL's: bit 7 set when it prints to the 80-column screen
 IRQ_VECTOR = 0x0314
@@ -26,7 +27,10 @@ VM1 = 0x0A2C  # what it puts in $D018 for text, and after that for a bitmap
 STUB_PAGE = 0x0B00  # the stub starts in this page, at the same low byte as the routine it goes in front of
 BUFFER = 0x0D00  # a byte that says which request was done, then the data
 CHUNK = 250
+REPLY = 1 + CHUNK + 3  # after the data: the VDC's address after reading it, and the first byte inverted
+TRIES = 12
 REGISTERS = 37
+READ_MEMORY, READ_REGISTERS, READ_COLORS = range(3)
 
 # The source, for the xa assembler with * = $0B65 (b is the start):
 #   entry  lda req:bne check
@@ -43,8 +47,9 @@ REGISTERS = 37
 #          lda addrhi:jsr put:inx:lda addrlo:jsr put ; writing that one makes the chip fetch the first byte
 #          ldx #31:stx $d600:ldy #0
 #   next   bit $d600:bpl next:lda $d601:sta buf,y:iny:cpy #250:bne next
+#          ldx #18:jsr get:sta buf+250:inx:jsr get:sta buf+251    ; where the chip is now, for _ask() to check
 #          ldx #18:pla:jsr put:inx:pla:jsr put
-#   ready  lda req:ldx #0:stx req:sta done:jmp out  ; done last, the next request can come right after it
+#   ready  lda req:eor #$ff:sta buf+252:eor #$ff:ldx #0:stx req:sta done:jmp out  ; done last, the next request can come right after it
 #   colors lda addrlo:sta cnext+1:lda addrhi:sta cnext+2
 #          lda $01:pha:and #$fe:sta $01:ldy #0       ; the bitmap's color RAM, not the text's
 #   cnext  lda $d800,y:sta buf,y:iny:cpy #250:bne cnext
@@ -58,24 +63,29 @@ REGISTERS = 37
 #   addrlo .byt 0
 #   req    .byt 0
 STUB = bytes.fromhex(
-    "ad cd 0b d0 03 4c 65 fa ba bd 01 01 29 3e d0 f5"
+    "ad e3 0b d0 03 4c 65 fa ba bd 01 01 29 3e d0 f5"
     "bd 07 01 c9 40 90 ee 29 f0 c9 c0 d0 12 bd 07 01"
     "c9 c2 d0 e1 bd 06 01 c9 5e 90 da c9 64 b0 d6 ae"
-    "ca 0b f0 10 ca d0 55 20 b2 0b 9d 01 0d e8 e0 25"
-    "d0 f5 f0 3a a2 13 20 b2 0b 48 ca 20 b2 0b 48 ad"
-    "cb 0b 20 be 0b e8 ad cc 0b 20 be 0b a2 1f 8e 00"
+    "e0 0b f0 10 ca d0 6b 20 c8 0b 9d 01 0d e8 e0 25"
+    "d0 f5 f0 49 a2 13 20 c8 0b 48 ca 20 c8 0b 48 ad"
+    "e1 0b 20 d4 0b e8 ad e2 0b 20 d4 0b a2 1f 8e 00"
     "d6 a0 00 2c 00 d6 10 fb ad 01 d6 99 01 0d c8 c0"
-    "fa d0 f0 a2 12 68 20 be 0b e8 68 20 be 0b ad cd"
-    "0b a2 00 8e cd 0b 8d 00 0d 4c 05 0b ad cc 0b 8d"
-    "a2 0b ad cb 0b 8d a3 0b a5 01 48 29 fe 85 01 a0"
-    "00 b9 00 d8 99 01 0d c8 c0 fa d0 f5 68 85 01 4c"
-    "7e 0b 8e 00 d6 2c 00 d6 10 fb ad 01 d6 60 8e 00"
-    "d6 2c 00 d6 10 fb 8d 01 d6 60 00 00 00 00")
+    "fa d0 f0 a2 12 20 c8 0b 8d fb 0d e8 20 c8 0b 8d"
+    "fc 0d a2 12 68 20 d4 0b e8 68 20 d4 0b ad e3 0b"
+    "49 ff 8d fd 0d 49 ff a2 00 8e e3 0b 8d 00 0d 4c"
+    "05 0b ad e2 0b 8d b8 0b ad e1 0b 8d b9 0b a5 01"
+    "48 29 fe 85 01 a0 00 b9 00 d8 99 01 0d c8 c0 fa"
+    "d0 f5 68 85 01 4c 8d 0b 8e 00 d6 2c 00 d6 10 fb"
+    "ad 01 d6 60 8e 00 d6 2c 00 d6 10 fb 8d 01 d6 60"
+    "00 00 00 00")
 STUB_BASE = 0x0B00  # what it was assembled for, and where it has addresses inside itself
-RELOCATE = (1, 48, 56, 71, 76, 80, 83, 87, 90, 119, 124, 127, 132, 138, 141, 144, 147, 150, 176)
+RELOCATE = (1, 48, 56, 71, 76, 80, 83, 87, 90, 118, 125, 134, 139, 142, 154, 160, 163, 166, 169, 172, 198)
 OLD, IDLE_HI, IDLE_LO, IDLE_END = 6, 33, 40, 44  # where to put these in it
 REQUEST = len(STUB) - 4  # kind, address (high byte first), request number
 IDLE_LOOP = bytes([0xA5, 0xD0, 0x05, 0xD1, 0xF0, 0xFA])  # LDA $D0 / ORA $D1 / BEQ: the editor waits for a key
+
+# What went wrong and was read again, for whoever looks for the cause: bytes that the chip skipped, and ones lost in DMA
+retries = {"chip": 0, "dma": 0}
 
 Screen = namedtuple("Screen", "cols rows codes attrs background reverse")
 
@@ -165,7 +175,7 @@ class _Reader:
         at = editor.find(IDLE_LOOP)  # its place differs between ROM versions; without it, only wait for other code
         idle = 0xC200 + at if 0 <= at <= 0xF9 - len(IDLE_LOOP) else 0xC200
         self.base, code = _make_stub(self.old, idle)
-        self.saved = [(self.base, tr.read_mem(self.base, len(code))), (BUFFER, tr.read_mem(BUFFER, 1 + CHUNK))]
+        self.saved = [(self.base, tr.read_mem(self.base, len(code))), (BUFFER, tr.read_mem(BUFFER, REPLY))]
         tr.write_mem(BUFFER, b"\0")
         tr.write_mem(self.base, code)
         if tr.read_mem(self.base, len(code)) != code:
@@ -202,30 +212,52 @@ class _Reader:
             self.tr.write_mem(addr, data)
 
     def _ask(self, kind, addr, n):
+        """Ask for a piece, until it is whole.
+
+        The chip moves on to the next byte whenever $D601 is read, and a CPU that is halted in the middle of that
+        (by a DMA, or by the VIC) may read it more than once. Then bytes are missing, and the chip has gone too far.
+        """
+        last, same = None, 0
+        for _ in range(TRIES):
+            reply = self._reply(kind, addr)
+            if reply is None:
+                retries["dma"] += 1
+                continue
+            went = ((reply[CHUNK] << 8 | reply[CHUNK + 1]) - addr) & 0xFFFF
+            # The same wrong distance five times in a row isn't chance: then that's how this chip counts
+            same = same + 1 if went == last else 1
+            if kind != READ_MEMORY or went == CHUNK or same == 5:
+                return reply[:n]
+            last = went
+            retries["chip"] += 1
+        raise C128Error("the 80-column chip's memory can't be read reliably now")
+
+    def _reply(self, kind, addr):
         self.number = self.number % 255 + 1
         request = bytes([kind, addr >> 8, addr & 0xFF, self.number])
         self.tr.write_mem(self.base + REQUEST, request[:3])
         self.tr.write_mem(self.base + REQUEST + 3, request[3:])
         deadline = time.time() + self.timeout
         while True:
-            reply = self.tr.read_mem(BUFFER, 1 + n)
+            time.sleep(0.008)  # the routine runs once per frame, and every look halts it
+            reply = self.tr.read_mem(BUFFER, REPLY)
             if reply[0] == self.number:
-                return reply[1:]
+                return reply[1:-1] if reply[-1] == self.number ^ 0xFF else None
             if time.time() > deadline:
                 raise C128Error(f"can't read {self.what} while this program runs "
-                               "(it has to use the KERNAL's interrupt, and BASIC or the KERNAL now and then)")
+                                "(it has to use the KERNAL's interrupt, and BASIC or the KERNAL now and then)")
 
     def registers(self):
-        return self._ask(1, 0, REGISTERS)
+        return self._ask(READ_REGISTERS, 0, REGISTERS)
 
     def memory(self, addr, n):
         out = b""
         while len(out) < n:
-            out += self._ask(0, (addr + len(out)) & 0xFFFF, CHUNK)
+            out += self._ask(READ_MEMORY, (addr + len(out)) & 0xFFFF, CHUNK)
         return out[:n]
 
     def colors(self):
-        return b"".join(self._ask(2, 0xD800 + at, CHUNK) for at in range(0, 1000, CHUNK))
+        return b"".join(self._ask(READ_COLORS, 0xD800 + at, CHUNK) for at in range(0, 1000, CHUNK))
 
 
 def read_bitmap_colors(tr, timeout=2.0):
@@ -258,3 +290,24 @@ def read_screen(tr, with_attrs=True, timeout=2.0):
         if with_attrs:
             attrs = read(r[20] << 8 | r[21]) if r[25] & 0x40 else [bytes([r[26] >> 4]) * cols] * rows
     return Screen(cols, rows, codes, attrs, r[26] & 0x0F, bool(r[24] & 0x40))
+
+
+def main():
+    """Read the 80-column screen over and over, and say how often a piece had to be read again, and why."""
+    count = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+    try:
+        with TR() as tr:
+            start = time.time()
+            for _ in range(count):
+                scr = read_screen(tr)
+            took = (time.time() - start) / count
+    except TRError as e:
+        print(f"c128: {e}", file=sys.stderr)
+        return 1
+    print(f"{count} screens of {scr.cols}x{scr.rows}, {took:.2f} s each. Pieces read again: "
+          f"{retries['chip']} where the chip skipped bytes, {retries['dma']} damaged on the way to the TR")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

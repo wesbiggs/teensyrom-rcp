@@ -111,10 +111,11 @@ Ranges must fit within `$0000`-`$FFFF`. Writes are sent in 4 KB chunks; reads in
 
 The tools see for themselves whether a C128 is in 128 mode, from the CPU vectors at `$FFFC`. `trtype` then fills the C128's keyboard buffer, and `trscreendump` shows the screen the KERNAL prints to (bit 7 of `$D7`): 40 or 80 columns. `-w 40` or `-w 80` picks one.
 
-The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128.py) puts a small routine in front of the KERNAL's interrupt routine, which copies the screen to RAM in pieces of 250 bytes, one per interrupt (about 0.3 s for a screen), and then takes it out again. It uses `$0B00`-`$0DFF` (tape and RS-232 buffers) and puts back what was there. Limits:
+The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128.py) puts a small routine in front of the KERNAL's interrupt routine, which copies the screen to RAM in pieces of 250 bytes, one per interrupt (about 0.6 s for a screen with its colors), and then takes it out again. It uses `$0B00`-`$0DFF` (tape and RS-232 buffers) and puts back what was there. Limits:
 
 - The program has to keep the KERNAL's interrupt running and use BASIC or the KERNAL's ROM now and then. Otherwise the tool gives up after 2 seconds and changes nothing.
 - A program with code of its own in `$0B00`-`$0DFF` can crash.
+- In `FAST` mode (2 MHz) the C128 can crash, whichever tool reads or writes its memory: type `SLOW` first, or use a [screen server](#screen-server).
 - The 80-column bitmap mode (GEOS, for example) can't be read.
 
 `trscreenshot` takes the 40-column picture in 128 mode, whichever screen the text goes to. With `GRAPHIC 2` and `4` that includes the part behind the text. Colors of BASIC's multicolor pictures are in a color RAM that only the CPU can select, so the same routine copies them. `-p` is refused, because a C128 whose CPU is held can lose RAM contents.
@@ -146,7 +147,7 @@ Options: `-b` omits the background color, `--hb N` and `--vb N` add N border col
 
 In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot` does and shows it as a picture using the iTerm2 inline-image escape (`OSC 1337;File=`, supported by iTerm2, WezTerm and some others; under tmux it needs passthrough). The picture is scaled to fit the terminal window and redrawn only when it changes; `--hb`/`--vb` add the border around it, `-S N` sets the PNG pixel scale (default 3), and `--no-image` turns this off. When the C64 returns to text mode, the text screen comes back. If the screen can't be shown (the screen or bitmap sits under I/O, extended-color bitmap mode, or `--no-image`), `trmon` displays the reason in place of the screen and keeps going. After a bad reply or a reset it reconnects on its own. Keyboard input uses the KERNAL keyboard buffer, so it only works while the C64 is running something that reads the keyboard through the KERNAL.
 
-On a C128 in 128 mode, `trmon` follows the screen the KERNAL prints to, 40 or 80 columns (or the one picked with `-w`), and Ctrl-C breaks BASIC 7 programs too. Reading the 80 columns takes about 0.3 s and up to a third of the C128's time while it lasts, so give a longer `-t` if a program has to run at full speed.
+On a C128 in 128 mode, `trmon` follows the screen the KERNAL prints to, 40 or 80 columns (or the one picked with `-w`), and Ctrl-C breaks BASIC 7 programs too. Reading the 80 columns takes about 0.6 s and up to a third of the C128's time while it lasts, so give a longer `-t` if a program has to run at full speed.
 
 **Warning:** `trmon` doesn't play well with the TR+ launching programs, possibly because the necessary PEEKs steal too many cycles. Exit `trmon` and use `trrun` instead, or try `Ctrl-J` or `Ctrl-\ <key>` with the `-d` option as noted above.
 
