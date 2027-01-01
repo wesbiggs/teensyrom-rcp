@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save the C64 bitmap screen as a Koala (multicolor) or Art Studio (hires) file (TR+ only).
+"""Save the C64 or C128 bitmap screen as a Koala (multicolor) or Art Studio (hires) file (TR+ only).
 
 usage: trscreenshot [-o FILE] [--png FILE] [-s SCALE] [-f] [-p] [-H HOST[:PORT]]
 Reads the VIC registers to find the mode: multicolor bitmap -> Koala (.kla, 10003 bytes, load
@@ -11,6 +11,10 @@ screenshot.kla / screenshot.art and is not overwritten without -f; -o - writes t
 Limits: the DMA read sees what the CPU sees, so a bitmap or screen that sits under ROM
 ($A000-$BFFF BASIC, $E000-$FFFF KERNAL) may read as ROM, which is warned about; one under I/O
 ($D000-$DFFF) is refused. FLI, interlace and raster tricks are captured as a single frame state.
+On a C128 in 128 mode this is the 40-column picture, whichever screen is used for text; with
+GRAPHIC 2 or 4 also what the text at the bottom hides. Colors of a BASIC multicolor picture come
+from a color RAM that DMA can't reach, so the C128 copies them (see c128.py). Don't use -p on a
+C128: a held CPU can make it lose RAM contents. 80-column bitmaps can't be read.
 """
 import argparse
 import os
@@ -19,6 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from trlib import TR, TRError, split_host  # noqa: E402
+import c128  # noqa: E402
 import c64img  # noqa: E402
 
 VIC_CTRL1, VIC_CTRL2, VIC_MEMCTL, BG_COLOR = 0xD011, 0xD016, 0xD018, 0xD021
@@ -34,14 +39,22 @@ def reg(tr, addr):
 
 
 def capture(tr, warn):
-    ctrl1, ctrl2 = reg(tr, VIC_CTRL1), reg(tr, VIC_CTRL2)
+    is_c128 = tr.is_c128()
+    if is_c128:
+        regs = c128.read_vic(tr, "bitmap")
+        ctrl1, ctrl2, memctl, bg = (regs[r - 0xD000] for r in (VIC_CTRL1, VIC_CTRL2, VIC_MEMCTL, BG_COLOR))
+    else:
+        ctrl1, ctrl2 = reg(tr, VIC_CTRL1), reg(tr, VIC_CTRL2)
     if not ctrl1 & 0x20:
         raise CaptureError("VIC is in text mode, not bitmap mode (use trscreendump)")
     if ctrl1 & 0x40:
         raise CaptureError("extended-color bitmap mode is not a valid picture mode")
     multicolor = bool(ctrl2 & 0x10)
-    memctl = reg(tr, VIC_MEMCTL)
-    bank = (3 - (reg(tr, CIA2_PORTA) & 0x03)) * 0x4000
+    if is_c128:
+        porta = c128.read_io(tr, CIA2_PORTA, 1)[0]
+    else:
+        memctl, porta = reg(tr, VIC_MEMCTL), reg(tr, CIA2_PORTA)
+    bank = (3 - (porta & 0x03)) * 0x4000
     bitmap = bank + (0x2000 if memctl & 0x08 else 0)
     screen = bank + ((memctl >> 4) & 0x0F) * 0x400
 
@@ -51,10 +64,21 @@ def capture(tr, warn):
         end = start + size
         if start < 0xE000 and end > 0xD000:
             raise CaptureError(f"{name} at ${start:04x} is under I/O; can't read it")
-        if (start < 0xC000 and end > 0xA000) or end > 0xE000:
+        if (end > 0x4000) if is_c128 else (start < 0xC000 and end > 0xA000) or end > 0xE000:
             warn(f"{name} at ${start:04x} overlaps ROM space; data may be ROM, not the picture")
 
     data = tr.read_mem(bitmap, 8000) + tr.read_mem(screen, 1000)
+    if multicolor and is_c128:
+        colors = None
+        graphm = tr.read_mem(c128.GRAPHM, 1)[0]
+        if graphm != 0xFF and graphm & 0x80:  # the KERNAL shows the picture
+            try:
+                colors = c128.read_bitmap_colors(tr)
+            except c128.C128Error as e:
+                warn(f"{e}; some colors may be wrong")
+        if colors is None:
+            colors = bytes(b & 0x0F for b in c128.read_io(tr, COLOR_RAM, 1000))
+        return "kla", b"\x00\x60" + data + colors + bytes([bg & 0x0F]), bitmap, screen
     if multicolor:
         colors = bytes(b & 0x0F for b in tr.read_mem(COLOR_RAM, 1000))
         return "kla", b"\x00\x60" + data + colors + bytes([reg(tr, BG_COLOR) & 0x0F]), bitmap, screen
@@ -75,6 +99,8 @@ def main():
     try:
         with TR(*split_host(a.host)) as tr:
             try:
+                if a.pause and tr.is_c128():
+                    raise TRError("-p can make a C128 lose RAM contents; leave it out")
                 if a.pause:
                     tr.pause(True)
                     paused = True
