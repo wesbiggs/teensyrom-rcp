@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live C64 or C128 text screen with keyboard passthrough (TR+ only).
 
-usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
+usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-w auto|40|80] [-C HOST[:PORT]] [-H HOST[:PORT]]
 Repeats: draw the screen as trscreendump -a does, then wait up to SECONDS (default 0.5) for a
 key on this terminal. A key is typed on the C64 as trtype would (arrows, Return, Backspace=DEL,
 Home, F1-F8 are mapped) and the screen is redrawn at once; on timeout it is just redrawn.
@@ -20,6 +20,8 @@ scaled to fit the terminal; it's redrawn only when it changes. -S sets the PNG p
 (default 3). --no-image shows a one-line message for bitmap mode instead.
 On a C128 in 128 mode this follows the screen the KERNAL prints to, 40 or 80 columns, or stays
 with the one picked with -w. See trscreendump for how the 80 columns are read, and its limits.
+With a screen server (see -C, and the README) the screen comes from its copy, and the C64's
+memory is only written, for the keys.
 """
 import argparse
 import base64
@@ -37,6 +39,7 @@ sys.path.insert(0, here)
 from trlib import TR, TRError, split_host  # noqa: E402
 import c128  # noqa: E402
 import c64img  # noqa: E402
+import screencopy  # noqa: E402
 
 class ScreenError(TRError):
     """The C64 is in a state we can't show; the connection itself is fine."""
@@ -57,6 +60,16 @@ class Bitmap:
             edge = [[self.border] * len(rows[0])] * self.pad_y
             rows = edge + rows + edge
         return c64img.png_bytes(rows, scale, level=6)
+
+
+class Bitmap80:
+    """The 80-column chip's bitmap, from a copy of its registers and memory."""
+
+    def __init__(self, regs, mem):
+        self.key = self.regs, self.mem = regs, mem
+
+    def png(self, scale):
+        return c64img.png_bytes(c128.bitmap_rows(self.regs, self.mem), max(1, scale // 2), level=6, palette=c128.PALETTE, tall=2)
 
 
 def _load(name):
@@ -162,6 +175,7 @@ def main():
     ap.add_argument("-c", "--charset", choices=["auto", "upper", "lower"], default="auto")
     ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
                     help="which screen of a C128 in 128 mode (default: the one it prints to)")
+    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     if a.disconnect_wait < 0:
@@ -195,6 +209,11 @@ def main():
         return case["shown"]
 
     def snapshot(tr):
+        if server:
+            try:
+                tr = server.get(a.columns)
+            except screencopy.CopyError as e:  # no reading by DMA instead: that could crash a C128 in FAST mode
+                raise ScreenError(str(e))
         try:
             return snapshot_128(tr) if tr.is_c128() else snapshot_64(tr)
         except c128.C128Error as e:
@@ -202,6 +221,10 @@ def main():
 
     def snapshot_128(tr):
         if c128.uses_80_columns(tr, a.columns):
+            if tr.sees_ram and tr.vdc[0][25] & 0x80:
+                if a.no_image:
+                    raise ScreenError("the 80-column screen is in bitmap mode; not a text screen")
+                return Bitmap80(*tr.vdc)
             rows, scr = dump.rows_80(tr, a.charset, True, not a.no_background, timeout=0.5)
             if a.hb or a.vb:  # this chip has no border color of its own: it shows the background there
                 rows = add_border(rows, c128.PALETTE[scr.background], scr.cols)
@@ -235,10 +258,10 @@ def main():
     def text(tr, memctl, porta, read_colors, background, border):
         bank = 3 - (porta & 0x03)
         addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
-        if 0xD000 <= addr < 0xE000:
+        if 0xD000 <= addr < 0xE000 and not tr.sees_ram:
             raise ScreenError(f"screen at ${addr:04x} is under I/O; can't read it")
         n = dump.COLS * dump.ROWS
-        screen = tr.read_mem(addr, n)
+        screen = tr.read_ram(addr, n)
         colors = read_colors(n)
         bg = background() & 0x0F
         lower = charset(memctl)
@@ -264,6 +287,7 @@ def main():
     old = termios.tcgetattr(fd)
     out = sys.stdout
     try:
+        server, _ = screencopy.find(a.copy, a.host, a.columns)
         with TR(*split_host(a.host)) as tr:
             tty.setraw(fd)
             out.write("\x1b[?1049h\x1b[?25l\x1b[2J")  # alternate screen, hide cursor
@@ -286,7 +310,7 @@ def main():
                         # e.g. "unexpected reply": the reply stream is out of step, so start over
                         broken = True
                         rows = [str(e)]
-                if isinstance(rows, Bitmap):
+                if isinstance(rows, (Bitmap, Bitmap80)):
                     cols, lines = os.get_terminal_size(out.fileno())
                     key = (rows.key, cols, lines)
                     if key != shown:
@@ -323,7 +347,7 @@ def main():
                         continue  # unmappable key: cancel
                 if disconnect:
                     try:
-                        type_codes(tr, disconnect, timeout=1.0)
+                        type_codes(tr, disconnect, timeout=1.0, server=server)
                     except (TRError, OSError):
                         pass
                     tr.close()
@@ -345,7 +369,7 @@ def main():
                     try:
                         if INTR in data:
                             stop(tr)
-                        type_codes(tr, codes, timeout=1.0)
+                        type_codes(tr, codes, timeout=1.0, server=server)
                     except (TRError, OSError):
                         broken = True  # reconnect before the next redraw
     except TRError as e:

@@ -115,12 +115,34 @@ The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128
 
 - The program has to keep the KERNAL's interrupt running and use BASIC or the KERNAL's ROM now and then. Otherwise the tool gives up after 2 seconds and changes nothing.
 - A program with code of its own in `$0B00`-`$0DFF` can crash.
-- In `FAST` mode (2 MHz) the C128 can crash, whichever tool reads or writes its memory: type `SLOW` first, or use a [screen server](#screen-server).
-- The 80-column bitmap mode (GEOS, for example) can't be read.
+- In `FAST` mode (2 MHz) the C128 can crash while `trmon` runs. `trtype`'s few bytes seem to do no harm. Type `SLOW` first, or use a [screen server](#screen-server).
+- The 80-column bitmap mode (GEOS, for example) can only be read from a [screen server](#screen-server).
 
 `trscreenshot` takes the 40-column picture in 128 mode, whichever screen the text goes to. With `GRAPHIC 2` and `4` that includes the part behind the text. Colors of BASIC's multicolor pictures are in a color RAM that only the CPU can select, so the same routine copies them. `-p` is refused, because a C128 whose CPU is held can lose RAM contents.
 
 DMA sees what the C128's MMU shows the running program, and BASIC 7 often leaves ROM in the place of the chips at `$D000`. `trscreendump`, `trscreenshot` and `trmon` wait for a moment when the chips are there; `trpeek` doesn't.
+
+### Screen server
+
+A computer that follows the C64's bus knows what is on the screen without reading the C64's memory. If it offers that on the network, `trmon`, `trscreendump` and `trscreenshot` take the screen from there, and `trtype` looks there whether the keys have been read. This doesn't halt the CPU, works in `FAST` mode, and also gives 80-column bitmaps and screens under ROM or the chips. Keys are still written by DMA.
+
+By default the tools ask port 6586 of the TR's host (`-H` or `TR_HOST`; `localhost` for USB serial), and read the C64's memory as before if nothing answers there. `-C host[:port]` or the `TR_SCREEN` environment variable names another server, which then has to answer. `-C none` always reads the C64's memory. If the server stops answering, `trmon` says so and waits, and doesn't go back to reading the memory.
+
+What the copy has wrong, for example after a byte was missed on the bus, stays wrong until the C64 writes it again. For a C128's 40 columns it has only one of the two color RAMs, so colors of BASIC's multicolor pictures can differ.
+
+The server answers `GET /screen`, `/screen?columns=40` or `/screen?columns=80` over HTTP with these bytes (16-bit numbers low byte first):
+
+| Bytes | Content |
+|---|---|
+| 4 | `SCR1` |
+| 1 | Flags: 1 C128 in 128 mode, 2 it prints to the 80 columns, 4 the CPU is at 2 MHz, 8 the 80-column chip follows and not the VIC |
+| 1 | 0 |
+| 2 | Milliseconds since something came from the bus; the tools don't use the copy above 2000 |
+| 1024 | RAM `$0000`-`$03FF` |
+| 64, 2, 16384, 1024 | Without flag 8: the VIC's registers as written, the address of its bank, the RAM of that bank, and color RAM |
+| 64, 16384 or 65536 | With flag 8: the 80-column chip's registers, and its memory |
+
+Without `columns`, a C128 gives the screen it prints to. Status 503 means that nothing has come from the bus yet.
 
 ### Live monitor (TR+ only)
 
@@ -166,7 +188,7 @@ On a C128 in 128 mode, `trmon` follows the screen the KERNAL prints to, 40 or 80
 
 [c64img.py](c64img.py) decodes Koala/Art files and writes PNGs (standard library only).
 
-[c128.py](c128.py) reads the C128's chips and its 80-column screen.
+[c128.py](c128.py) reads the C128's chips and its 80-column screen. [screencopy.py](screencopy.py) gets the screen from a [screen server](#screen-server).
 
 [trlib.py](trlib.py) holds the protocol client (`TR` class, over TCP or, for a host that is a `/dev/...` path, USB serial: `list_dir`, `list_all`, `get_file`, `put_file`, `delete_file`, `copy_file`, `launch`, `reset`, `version`, `pause`, `read_mem`, `write_mem`) and is easy to reuse from your own scripts:
 

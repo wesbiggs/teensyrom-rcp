@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Save the C64 or C128 bitmap screen as a Koala (multicolor) or Art Studio (hires) file (TR+ only).
 
-usage: trscreenshot [-o FILE] [--png FILE] [-s SCALE] [-f] [-p] [-H HOST[:PORT]]
+usage: trscreenshot [-o FILE] [--png FILE] [-s SCALE] [-f] [-p] [-w auto|40|80] [-C HOST[:PORT]] [-H HOST[:PORT]]
 Reads the VIC registers to find the mode: multicolor bitmap -> Koala (.kla, 10003 bytes, load
 address $6000); hires bitmap -> Art Studio (.art, 9002 bytes, load address $2000). Fails in
 text mode (use trscreendump) and for extended-color bitmap. The file defaults to
@@ -14,9 +14,12 @@ Limits: the DMA read sees what the CPU sees, so a bitmap or screen that sits und
 On a C128 in 128 mode this is the 40-column picture, whichever screen is used for text; with
 GRAPHIC 2 or 4 also what the text at the bottom hides. Colors of a BASIC multicolor picture come
 from a color RAM that DMA can't reach, so the C128 copies them (see c128.py). Don't use -p on a
-C128: a held CPU can make it lose RAM contents. 80-column bitmaps can't be read.
+C128: a held CPU can make it lose RAM contents.
+With a screen server (see -C, and the README) the picture comes from its copy, and the C64 isn't
+read at all. Then an 80-column bitmap can be saved too, as a PNG: screenshot.png, or --png FILE.
 """
 import argparse
+import contextlib
 import os
 import sys
 import time
@@ -25,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from trlib import TR, TRError, split_host  # noqa: E402
 import c128  # noqa: E402
 import c64img  # noqa: E402
+import screencopy  # noqa: E402
 
 VIC_CTRL1, VIC_CTRL2, VIC_MEMCTL, BG_COLOR = 0xD011, 0xD016, 0xD018, 0xD021
 CIA2_PORTA, COLOR_RAM = 0xDD00, 0xD800
@@ -62,12 +66,14 @@ def capture(tr, warn):
         raise CaptureError(f"bitmap at ${bitmap:04x}: the VIC sees character ROM at +$1000, can't capture")
     for name, start, size in (("bitmap", bitmap, 8000), ("screen", screen, 1000)):
         end = start + size
+        if tr.sees_ram:
+            continue
         if start < 0xE000 and end > 0xD000:
             raise CaptureError(f"{name} at ${start:04x} is under I/O; can't read it")
         if (end > 0x4000) if is_c128 else (start < 0xC000 and end > 0xA000) or end > 0xE000:
             warn(f"{name} at ${start:04x} overlaps ROM space; data may be ROM, not the picture")
 
-    data = tr.read_mem(bitmap, 8000) + tr.read_mem(screen, 1000)
+    data = tr.read_ram(bitmap, 8000) + tr.read_ram(screen, 1000)
     if multicolor and is_c128:
         colors = None
         graphm = tr.read_mem(c128.GRAPHM, 1)[0]
@@ -85,6 +91,18 @@ def capture(tr, warn):
     return "art", b"\x00\x20" + data, bitmap, screen
 
 
+def save_80(rows, a):
+    """An 80-column bitmap, for which there is no C64 file format. Its pixels are twice as high as wide."""
+    if a.output:
+        raise CaptureError("an 80-column bitmap can only be saved as a PNG: use --png and not -o")
+    path = a.png or "screenshot.png"
+    if os.path.exists(path) and not a.force:
+        raise CaptureError(f"{path} exists (use -f to overwrite)")
+    c64img.write_png(path, rows, max(1, a.scale), palette=c128.PALETTE, tall=2)
+    print(f"{path}: 80-column bitmap, {len(rows[0])}x{len(rows)}", file=sys.stderr)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("-o", "--output", help="output file ('-' for stdout)")
@@ -92,13 +110,28 @@ def main():
     ap.add_argument("-s", "--scale", type=int, default=3, help="PNG pixel scale (default 3)")
     ap.add_argument("-f", "--force", action="store_true", help="overwrite an existing file")
     ap.add_argument("-p", "--pause", action="store_true", help="pause the C64 during the capture")
+    ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
+                    help="which screen of a C128 in 128 mode (default: the 80 columns if they show a bitmap, else the 40)")
+    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     warn = lambda m: print(f"trscreenshot: warning: {m}", file=sys.stderr)  # noqa: E731
     paused = False
     try:
-        with TR(*split_host(a.host)) as tr:
+        server, copy = screencopy.find(a.copy, a.host, a.columns)
+        if copy and copy.vdc:
+            rows = c128.bitmap_rows(*copy.vdc)
+            if rows:
+                return save_80(rows, a)
+            if a.columns == "80":
+                raise CaptureError("the 80-column screen shows text, not a bitmap (use trscreendump)")
+            copy = server.get("40")
+        elif a.columns == "80":
+            raise CaptureError("not a C128 in 128 mode" if copy else "an 80-column bitmap takes a screen server")
+        with contextlib.nullcontext(copy) if server else TR(*split_host(a.host)) as tr:
             try:
+                if server:
+                    a.pause = False
                 if a.pause and tr.is_c128():
                     raise TRError("-p can make a C128 lose RAM contents; leave it out")
                 if a.pause:

@@ -106,6 +106,8 @@ def uses_80_columns(tr, columns="auto"):
     """Which screen to show: columns is '40', '80', or 'auto' for the one the KERNAL prints to."""
     if columns == "40":
         return False
+    if tr.sees_ram and tr.c128_mode:  # a copy, which has the one it was asked for
+        return tr.vdc is not None
     if not tr.is_c128():
         if columns == "80":
             raise C128Error("this isn't a C128 in 128 mode, so there is no 80-column screen")
@@ -260,9 +262,55 @@ class _Reader:
         return b"".join(self._ask(READ_COLORS, 0xD800 + at, CHUNK) for at in range(0, 1000, CHUNK))
 
 
+class _Copy:
+    """In place of a _Reader, when the chip's registers and memory are here already."""
+
+    def __init__(self, regs, mem):
+        self.regs, self.mem = regs, mem
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def registers(self):
+        return self.regs
+
+    def memory(self, addr, n):
+        size = len(self.mem)
+        addr %= size
+        return (self.mem[addr:] + self.mem * (n // size + 1))[:n]
+
+
+def bitmap_rows(regs, mem):
+    """The 80-column chip's bitmap as rows of color numbers, or None when it shows text."""
+    if not regs[25] & 0x80:
+        return None
+    vdc = _Copy(regs, mem)
+    cols, rows, each, stride = regs[1], regs[6], (regs[9] & 0x1F) + 1, regs[1] + regs[27]
+    bits = vdc.memory(regs[12] << 8 | regs[13], stride * rows * each)
+    attrs = vdc.memory(regs[20] << 8 | regs[21], stride * rows) if regs[25] & 0x40 else None
+    invert = 0xFF if regs[24] & 0x40 else 0
+    out = []
+    for y in range(rows * each):
+        row = []
+        for x in range(cols):
+            b = bits[y * stride + x] ^ invert
+            if attrs:
+                on, off = attrs[y // each * stride + x] & 0x0F, attrs[y // each * stride + x] >> 4
+            else:
+                on, off = regs[26] >> 4, regs[26] & 0x0F
+            row += [on if b & m else off for m in (128, 64, 32, 16, 8, 4, 2, 1)]
+        out.append(row)
+    return out
+
+
 def read_bitmap_colors(tr, timeout=2.0):
     """The color RAM that BASIC's multicolor pictures use. The C128 has two of them, selected at $01, which is
     inside the CPU: a DMA gets the one the program uses, normally the text's."""
+    if tr.sees_ram:  # a copy, which has only one
+        return bytes(b & 0x0F for b in tr.read_mem(0xD800, 1000))
     with _Reader(tr, timeout, "the picture's color RAM") as c128:
         return bytes(b & 0x0F for b in c128.colors())
 
@@ -273,7 +321,8 @@ def read_screen(tr, with_attrs=True, timeout=2.0):
     An attribute has the color in bits 0-3 (RGBI), and bit 4 blink, 5 underline, 6 reverse, 7 the second character
     set (lower/upper case). attrs is None without with_attrs.
     """
-    with _Reader(tr, timeout) as vdc:
+    copy = getattr(tr, "vdc", None)  # from screencopy.py
+    with _Reader(tr, timeout) if copy is None else _Copy(*copy) as vdc:
         r = vdc.registers()
         if r[25] & 0x80:
             raise C128Error("the 80-column screen is in bitmap mode; not a text screen")

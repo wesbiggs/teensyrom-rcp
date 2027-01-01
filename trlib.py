@@ -515,8 +515,10 @@ TR.reset = _reset
 TR.version = _version
 TR.pause = _pause
 TR.read_mem = _read_mem
+TR.read_ram = _read_mem
 TR.read_vic = _read_vic
 TR.is_c128 = _is_c128
+TR.sees_ram = False  # DMA gets the ROMs and the chips where the program has them: see screencopy.py
 TR.write_mem = _write_mem
 
 

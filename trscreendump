@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump the C64 or C128 text screen to stdout as ASCII (TR+ only).
 
-usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
+usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-w auto|40|80] [-C HOST[:PORT]] [-H HOST[:PORT]]
 Fails if the VIC is in bitmap mode. Otherwise finds the screen RAM address from the VIC bank
 ($DD00) and screen pointer ($D018), reads the 1000 bytes via DMA and converts screen codes to
 ASCII, one line per row with trailing spaces trimmed. Reverse video is shown as normal text; graphics characters become '#'. -c picks the character
@@ -15,14 +15,17 @@ On a C128 in 128 mode, the screen is the one the KERNAL prints to: 40 columns as
 a small routine is put into the C128's interrupt for a moment to copy them (see c128.py); it uses
 $0B00-$0DFF and puts back what was there. It needs a program that keeps the KERNAL's interrupt
 running and uses BASIC or the KERNAL now and then; others can't be read.
+None of that is needed when a screen server has a copy of the screen: see -C, and the README.
 """
 import argparse
+import contextlib
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from trlib import TR, TRError, split_host  # noqa: E402
 import c128  # noqa: E402
+import screencopy  # noqa: E402
 
 COLS, ROWS = 40, 25
 VIC_CTRL1 = 0xD011  # bit 5 set => bitmap mode
@@ -108,10 +111,12 @@ def main():
     ap.add_argument("-b", "--no-background", action="store_true", help="with -a: omit the background color")
     ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
                     help="which screen of a C128 in 128 mode (default: the one it prints to)")
+    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     try:
-        with TR(*split_host(a.host)) as tr:
+        server, copy = screencopy.find(a.copy, a.host, a.columns)
+        with contextlib.nullcontext(copy) if server else TR(*split_host(a.host)) as tr:
             if c128.uses_80_columns(tr, a.columns):
                 print("\n".join(rows_80(tr, a.charset, a.ansi, not a.no_background)[0]))
                 return 0
@@ -130,11 +135,11 @@ def main():
                 porta = tr.read_mem(CIA2_PORTA, 1)[0]
             bank = 3 - (porta & 0x03)
             addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
-            if 0xD000 <= addr < 0xE000:
+            if 0xD000 <= addr < 0xE000 and not tr.sees_ram:
                 # The VIC sees RAM here, but DMA reads would return the I/O registers.
                 print(f"trscreendump: screen at ${addr:04x} is under I/O; can't read it", file=sys.stderr)
                 return 1
-            screen = tr.read_mem(addr, COLS * ROWS)
+            screen = tr.read_ram(addr, COLS * ROWS)
             if a.ansi:
                 if is_c128:
                     colors = c128.read_io(tr, COLOR_RAM, COLS * ROWS)
