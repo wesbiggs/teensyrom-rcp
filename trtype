@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Type text on the C64 by filling its KERNAL keyboard buffer (TR+ only).
+"""Type text on the C64 or C128 by filling its KERNAL keyboard buffer (TR+ only).
 
-usage: trtype [-r] [-s] [-n] [-H HOST[:PORT]] TEXT...      e.g. trtype -r 'load"*",8'
+usage: trtype [-r] [-s] [-n] [-m auto|64|128] [-H HOST[:PORT]] TEXT...      e.g. trtype -r 'load"*",8'
 TEXT is ASCII (use '-' to read stdin). Special keys go in braces: {F1}..{F8} {RETURN} {DEL}
 {INST} {HOME} {CLR} {UP} {DOWN} {LEFT} {RIGHT} {SPACE}, or a raw PETSCII code like {147}.
 Write {{ and }} for literal braces. A newline (or a typed \\n) is Return.
 By default letters of either case are sent as unshifted keys, so 'RUN' and 'run' both work as
 BASIC commands. With -s, upper-case letters are sent shifted (PETSCII 193-218), which gives
 mixed case in the lower/upper character set.
+A C128 in 128 mode has its keyboard buffer elsewhere. By default the mode is found by peeking at
+the CPU vectors first; -m 64 or -m 128 skips that and uses the given one.
+In 128 mode {F1}..{F8} arrive as their plain codes, not as the strings BASIC 7 has on those keys.
 Only programs that read keys through the KERNAL see the input; ones that scan the keyboard
 matrix directly do not. The buffer holds 10 keys, so longer text is sent in batches as the
 C64 consumes them.
@@ -21,9 +24,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from trlib import TR, TRError, split_host  # noqa: E402
 
-KEYBUF = 0x0277  # 10-byte keyboard buffer
-KEYCOUNT = 0x00C6  # number of keys waiting
-BUFSIZE = 10
+BUFFERS = {  # mode: address of the keyboard buffer, and of the number of keys waiting
+    "64": (0x0277, 0x00C6),
+    "128": (0x034A, 0x00D0),
+}
+BUFSIZE = 10  # in both modes
 
 KEYS = {
     "F1": 133, "F3": 134, "F5": 135, "F7": 136, "F2": 137, "F4": 138, "F6": 139, "F8": 140,
@@ -78,22 +83,27 @@ def encode(text, shift_upper=False):
     return out
 
 
-def wait_empty(tr, timeout):
+def wait_empty(tr, timeout, count_addr):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if tr.read_mem(KEYCOUNT, 1)[0] == 0:
+        if tr.read_mem(count_addr, 1)[0] == 0:
             return
         time.sleep(0.03)
-    tr.write_mem(KEYCOUNT, b"\0")  # drop what is left
+    tr.write_mem(count_addr, b"\0")  # drop what is left
     raise TRError("keyboard buffer is not draining (is a program reading keys via the KERNAL?)")
 
 
-def type_codes(tr, codes, timeout=5.0):
+def type_codes(tr, codes, timeout=5.0, mode="auto"):
+    if not codes:
+        return
+    if mode == "auto":
+        mode = "128" if tr.is_c128() else "64"
+    buf_addr, count_addr = BUFFERS[mode]
     for i in range(0, len(codes), BUFSIZE):
         batch = bytes(codes[i:i + BUFSIZE])
-        wait_empty(tr, timeout)
-        tr.write_mem(KEYBUF, batch)  # data first,
-        tr.write_mem(KEYCOUNT, bytes([len(batch)]))  # then the count
+        wait_empty(tr, timeout, count_addr)
+        tr.write_mem(buf_addr, batch)  # data first,
+        tr.write_mem(count_addr, bytes([len(batch)]))  # then the count
 
 
 def main():
@@ -102,6 +112,8 @@ def main():
     ap.add_argument("-r", "--return", dest="ret", action="store_true", help="press Return at the end")
     ap.add_argument("-s", "--shift-upper", action="store_true", help="send upper-case letters shifted")
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the PETSCII codes, send nothing")
+    ap.add_argument("-m", "--mode", choices=["auto", "64", "128"], default="auto",
+                    help="keyboard buffer to fill: the C64's, or that of a C128 in 128 mode (default: look which it is)")
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     text = sys.stdin.read() if a.text == ["-"] else " ".join(a.text)
@@ -111,7 +123,7 @@ def main():
             print(" ".join(map(str, codes)))
             return 0
         with TR(*split_host(a.host)) as tr:
-            type_codes(tr, codes)
+            type_codes(tr, codes, mode=a.mode)
     except (ValueError, TRError) as e:
         print(f"trtype: {e}", file=sys.stderr)
         return 1
