@@ -39,11 +39,11 @@ REGISTERS = 37
 #   go     ldx kind:beq memory
 #          dex:bne colors
 #   regs   jsr get:sta buf,x:inx:cpx #37:bne regs:beq ready
-#   memory ldx #18:jsr get:pha:inx:jsr get:pha       ; keep the VDC's address, and set ours
-#          lda addrlo:jsr put:dex:lda addrhi:jsr put
+#   memory ldx #19:jsr get:pha:dex:jsr get:pha       ; keep the VDC's address, and set ours. Low byte last, because
+#          lda addrhi:jsr put:inx:lda addrlo:jsr put ; writing that one makes the chip fetch the first byte
 #          ldx #31:stx $d600:ldy #0
 #   next   bit $d600:bpl next:lda $d601:sta buf,y:iny:cpy #250:bne next
-#          ldx #19:pla:jsr put:dex:pla:jsr put
+#          ldx #18:pla:jsr put:inx:pla:jsr put
 #   ready  lda req:ldx #0:stx req:sta done:jmp out  ; done last, the next request can come right after it
 #   colors lda addrlo:sta cnext+1:lda addrhi:sta cnext+2
 #          lda $01:pha:and #$fe:sta $01:ldy #0       ; the bitmap's color RAM, not the text's
@@ -62,10 +62,10 @@ STUB = bytes.fromhex(
     "bd 07 01 c9 40 90 ee 29 f0 c9 c0 d0 12 bd 07 01"
     "c9 c2 d0 e1 bd 06 01 c9 5e 90 da c9 64 b0 d6 ae"
     "ca 0b f0 10 ca d0 55 20 b2 0b 9d 01 0d e8 e0 25"
-    "d0 f5 f0 3a a2 12 20 b2 0b 48 e8 20 b2 0b 48 ad"
-    "cc 0b 20 be 0b ca ad cb 0b 20 be 0b a2 1f 8e 00"
+    "d0 f5 f0 3a a2 13 20 b2 0b 48 ca 20 b2 0b 48 ad"
+    "cb 0b 20 be 0b e8 ad cc 0b 20 be 0b a2 1f 8e 00"
     "d6 a0 00 2c 00 d6 10 fb ad 01 d6 99 01 0d c8 c0"
-    "fa d0 f0 a2 13 68 20 be 0b ca 68 20 be 0b ad cd"
+    "fa d0 f0 a2 12 68 20 be 0b e8 68 20 be 0b ad cd"
     "0b a2 00 8e cd 0b 8d 00 0d 4c 05 0b ad cc 0b 8d"
     "a2 0b ad cb 0b 8d a3 0b a5 01 48 29 fe 85 01 a0"
     "00 b9 00 d8 99 01 0d c8 c0 fa d0 f5 68 85 01 4c"
