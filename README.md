@@ -119,11 +119,11 @@ The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128
 
 `trscreenshot` takes the 40-column picture in 128 mode, whichever screen the text goes to. With `GRAPHIC 2` and `4` that includes the part behind the text. Colors of BASIC's multicolor pictures are in a color RAM that only the CPU can select, so the same routine copies them. `-p` is refused, because a C128 whose CPU is held can lose RAM contents.
 
-DMA sees what the C128's MMU shows the running program, and BASIC 7 often leaves ROM in the place of the chips at `$D000`. `trscreendump` and `trscreenshot` wait for a moment when the chips are there; `trpeek` doesn't.
+DMA sees what the C128's MMU shows the running program, and BASIC 7 often leaves ROM in the place of the chips at `$D000`. `trscreendump`, `trscreenshot` and `trmon` wait for a moment when the chips are there; `trpeek` doesn't.
 
 ### Live monitor (TR+ only)
 
-`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-S N] [--no-image] [-c auto|upper|lower]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
+`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-S N] [--no-image] [-c auto|upper|lower] [-w auto|40|80]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
 
 | Key | Effect |
 |---|---|
@@ -145,6 +145,8 @@ DMA sees what the C128's MMU shows the running program, and BASIC 7 often leaves
 Options: `-b` omits the background color, `--hb N` and `--vb N` add N border columns or rows around the screen in the border color (`$D020`), `-g` shows every character as its C64 Pro Mono glyph (needs that font in your terminal), and `-c` forces the upper or lower character set instead of reading it from the VIC.
 
 In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot` does and shows it as a picture using the iTerm2 inline-image escape (`OSC 1337;File=`, supported by iTerm2, WezTerm and some others; under tmux it needs passthrough). The picture is scaled to fit the terminal window and redrawn only when it changes; `--hb`/`--vb` add the border around it, `-S N` sets the PNG pixel scale (default 3), and `--no-image` turns this off. When the C64 returns to text mode, the text screen comes back. If the screen can't be shown (the screen or bitmap sits under I/O, extended-color bitmap mode, or `--no-image`), `trmon` displays the reason in place of the screen and keeps going. After a bad reply or a reset it reconnects on its own. Keyboard input uses the KERNAL keyboard buffer, so it only works while the C64 is running something that reads the keyboard through the KERNAL.
+
+On a C128 in 128 mode, `trmon` follows the screen the KERNAL prints to, 40 or 80 columns (or the one picked with `-w`), and Ctrl-C breaks BASIC 7 programs too. Reading the 80 columns takes about 0.3 s and up to a third of the C128's time while it lasts, so give a longer `-t` if a program has to run at full speed.
 
 **Warning:** `trmon` doesn't play well with the TR+ launching programs, possibly because the necessary PEEKs steal too many cycles. Exit `trmon` and use `trrun` instead, or try `Ctrl-J` or `Ctrl-\ <key>` with the `-d` option as noted above.
 
@@ -181,7 +183,7 @@ with TR() as tr:
 - **Directories:** the protocol has no make-directory, remove-directory or rename command. Folders are created as a side effect of `trput`, `trcp` and `trmv`, and cannot be removed remotely.
 - **Protocol doc gaps:** `trcp` sends a storage-type byte before the paths that the protocol document omits; this was taken from the firmware source.
 - **Not implemented:** only the deprecated JSON directory listing (`0x64DD`); everything else in the protocol has a command (ping and debug are left out on purpose).
-- **Status:** developed against a TR+ on firmware v0.8. Verified on the real device: `trls`, `trget`, `trput`, `trrm`, `trcp`, `trmv` (SD card and USB drive), `trstat`, `trpeek`, `trpoke`, `trpause`, `trtype` (F3), `trscreendump`. `trspans` was tried and firmware v0.8 does not have the span command (it answers `Unk cmd: 0x64fc`, which `trspans` reports as "firmware doesn't support span writes"); its encoding was checked only against a mock, so it needs newer firmware to be proven. Also checked only against mocks: `trsid`, `trcolor`, `trscreenshot` graphics modes, and the `trrun` handshake and SID verdict. Not tried: `trreset`, and a real launch with `trrun`. `trls tr:/` was tried and stalls (see above); after it and a launch of a nonexistent `tr:` item, the test TR+ stopped answering reads of more than about 200 bytes until it was power-cycled, so avoid both on a machine you care about.
+- **Status:** developed against a TR+ on firmware v0.8. Verified on the real device: `trls`, `trget`, `trput`, `trrm`, `trcp`, `trmv` (SD card and USB drive), `trstat`, `trpeek`, `trpoke`, `trpause`, `trtype` (F3), `trscreendump`. `trspans` was tried and firmware v0.8 does not have the span command (it answers `Unk cmd: 0x64fc`, which `trspans` reports as "firmware doesn't support span writes"); its encoding was checked only against a mock, so it needs newer firmware to be proven. Also checked only against mocks: `trsid`, `trcolor`, `trscreenshot` graphics modes, and the `trrun` handshake and SID verdict. The 128 mode support was checked only on an emulated C128 (VICE) so far. Not tried: `trreset`, and a real launch with `trrun`. `trls tr:/` was tried and stalls (see above); after it and a launch of a nonexistent `tr:` item, the test TR+ stopped answering reads of more than about 200 bytes until it was power-cycled, so avoid both on a machine you care about.
 
 ## License
 
