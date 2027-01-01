@@ -91,7 +91,7 @@ cat notes.txt | ./trput - sd:/notes.txt
 | `trpeek` | `trpeek [-o file] addr [len]` | Read C64 memory by DMA. Length defaults to 256. Prints a hex dump; `-o file` writes raw bytes instead (`-` for stdout). |
 | `trpoke` | `trpoke addr byte [byte ...]` or `trpoke -f file addr` | Write bytes, or a file (`-` for stdin), into C64 memory by DMA. |
 | `trspans` | `trspans [-s slice] [-g gap] span...` | Write up to 64 memory regions in one DMA job (TR+ only). A span is `ADDR:FILE` or `ADDR=b1,b2,...`. Each DMA moves at most `-s` bytes (0 = whole span, max 255) and the C64 runs for `-g` microseconds (0-255) between slices, so interrupt-driven code isn't starved; smaller slices and longer gaps are gentler but slower. Limits: 64 KiB total, 1024 slices, nothing in `$DE00`-`$DFFF`. Refused while REU emulation runs or the C64 is paused. Needs span-capable firmware (older firmware answers `Unk cmd`). |
-| `trscreendump` | `trscreendump [-a [-b]] [-c auto\|upper\|lower]` | Print the 40x25 text screen as ASCII, one line per row with trailing spaces trimmed. Fails if the VIC is in bitmap mode (`$D011`). Finds the screen address from the VIC bank (`$DD00`) and screen pointer (`$D018`). Reverse video is shown as normal text, graphics characters become `#`, and `£`/arrows become `[ \ ] ^ _`. `-c` picks the letter set; the default `auto` reads `$D018`. Refuses a screen located under I/O (`$D000`-`$DFFF`). `-a` adds color as 24-bit ANSI escapes in the C64 palette: foreground from color RAM (`$D800`), background from `$D021`, reverse-video cells swapped; `-b` omits the background. The border and multicolor text mode are not shown. |
+| `trscreendump` | `trscreendump [-a [-b]] [-c auto\|upper\|lower] [-w auto\|40\|80]` | Print the text screen (40x25, or a C128's 80 columns, see below) as ASCII, one line per row with trailing spaces trimmed. Fails if the VIC is in bitmap mode (`$D011`). Finds the screen address from the VIC bank (`$DD00`) and screen pointer (`$D018`). Reverse video is shown as normal text, graphics characters become `#`, and `£`/arrows become `[ \ ] ^ _`. `-c` picks the letter set; the default `auto` reads `$D018`. Refuses a screen located under I/O (`$D000`-`$DFFF`). `-a` adds color as 24-bit ANSI escapes in the C64 palette: foreground from color RAM (`$D800`), background from `$D021`, reverse-video cells swapped; `-b` omits the background. The border and multicolor text mode are not shown. |
 | `trscreenshot` | `trscreenshot [-o file] [--png file] [-s n] [-f] [-p]` | Save the C64 bitmap screen as a file. Reads the VIC registers to find the mode and addresses: multicolor bitmap writes a Koala `.kla` (10003 bytes, load address `$6000`), hires bitmap writes an Art Studio `.art` (9002 bytes, load address `$2000`). Fails in text mode (use `trscreendump`) and in extended-color bitmap mode. The file defaults to `screenshot.kla`/`screenshot.art` and is not overwritten without `-f`; `-o -` writes to stdout. `--png file` also writes a PNG of the picture, scaled by `-s` (default 3). `-p` pauses the C64 during the capture. A bitmap or screen under I/O (`$D000`-`$DFFF`) is refused; one overlapping BASIC/KERNAL ROM space gets a warning, because DMA may read the ROM instead of the RAM the VIC sees. FLI, interlace and raster tricks are not captured. |
 | `trtype` | `trtype [-r] [-s] [-n] [-m auto\|64\|128] text...` | Type on the C64 or C128 by filling the KERNAL keyboard buffer (`$0277`, count at `$C6`; in 128 mode `$034A` and `$D0`). By default it peeks at the CPU vectors (`$FFFC`) first to see whether a C128 is in 128 mode; `-m 64` or `-m 128` skips that. In 128 mode `{F1}`-`{F8}` arrive as plain key codes, not as the strings BASIC 7 has on those keys. Special keys in braces: `{F1}`-`{F8}`, `{RETURN}`, `{DEL}`, `{INST}`, `{HOME}`, `{CLR}`, `{UP}`, `{DOWN}`, `{LEFT}`, `{RIGHT}`, `{SPACE}`, or a raw PETSCII code such as `{147}`; `{{` and `}}` are literal braces; a newline is Return. `-r` presses Return at the end, `-s` sends upper-case letters shifted (default: all letters as unshifted keys, so `RUN` and `run` both work), `-n` prints the PETSCII codes without sending. Sends 10 keys at a time, waiting for the C64 to consume them. Only works for programs that read keys through the KERNAL. |
 
@@ -106,6 +106,16 @@ cat notes.txt | ./trput - sd:/notes.txt
 ```
 
 Ranges must fit within `$0000`-`$FFFF`. Writes are sent in 4 KB chunks; reads in 256-byte chunks. The TR+ occasionally fails to answer a read, so `trpeek` and `trscreendump` retry a timed-out chunk on a new connection (up to 4 attempts).
+
+### C128 in 128 mode (TR+ only)
+
+The tools see for themselves whether a C128 is in 128 mode, from the CPU vectors at `$FFFC`. `trtype` then fills the C128's keyboard buffer, and `trscreendump` shows the screen the KERNAL prints to (bit 7 of `$D7`): 40 or 80 columns. `-w 40` or `-w 80` picks one.
+
+The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128.py) puts a small routine in front of the KERNAL's interrupt routine, which copies the screen to RAM in pieces of 250 bytes, one per interrupt (about 0.3 s for a screen), and then takes it out again. It uses `$0B00`-`$0DFF` (tape and RS-232 buffers) and puts back what was there. Limits:
+
+- The program has to keep the KERNAL's interrupt running and use BASIC or the KERNAL's ROM now and then. Otherwise the tool gives up after 2 seconds and changes nothing.
+- A program with code of its own in `$0B00`-`$0DFF` can crash.
+- The 80-column bitmap mode (GEOS, for example) can't be read.
 
 ### Live monitor (TR+ only)
 
@@ -148,6 +158,8 @@ In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot
 ## Library
 
 [c64img.py](c64img.py) decodes Koala/Art files and writes PNGs (standard library only).
+
+[c128.py](c128.py) reads the C128's 80-column screen.
 
 [trlib.py](trlib.py) holds the protocol client (`TR` class, over TCP or, for a host that is a `/dev/...` path, USB serial: `list_dir`, `list_all`, `get_file`, `put_file`, `delete_file`, `copy_file`, `launch`, `reset`, `version`, `pause`, `read_mem`, `write_mem`) and is easy to reuse from your own scripts:
 
