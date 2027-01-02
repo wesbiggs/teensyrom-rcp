@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Dump the C64 text screen (40x25) to stdout as ASCII (TR+ only).
+"""Dump the C64 or C128 text screen to stdout as ASCII (TR+ only).
 
-usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-H HOST[:PORT]]
+usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
 Fails if the VIC is in bitmap mode. Otherwise finds the screen RAM address from the VIC bank
 ($DD00) and screen pointer ($D018), reads the 1000 bytes via DMA and converts screen codes to
 ASCII, one line per row with trailing spaces trimmed. Reverse video is shown as normal text; graphics characters become '#'. -c picks the character
@@ -10,6 +10,12 @@ palette: foreground from color RAM ($D800), background from $D021, with reverse-
 swapped (the border and multicolor text mode are not shown). -b leaves out the background so
 the terminal's own shows through, and trailing spaces are trimmed again. The letter set: 'auto' (default) reads $D018, 'upper' is the power-on upper-case/graphics
 set, 'lower' is the lower/upper-case set.
+On a C128 in 128 mode, the screen is the one the KERNAL prints to: 40 columns as above, or the
+80-column screen; -w 40 or -w 80 picks one. The 80 columns are in memory that DMA can't reach, so
+a small routine is put into the C128's interrupt for a moment to copy them (see c128.py); it uses
+$0B00-$0DFF and puts back what was there. It needs a program that keeps the KERNAL's interrupt
+running and uses BASIC or the KERNAL now and then; others can't be read.
+None of that happens when the TR's end of the connection has a copy of the screen: see ReadScreen in the README.
 """
 import argparse
 import os
@@ -17,6 +23,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from trlib import TR, TRError, split_host  # noqa: E402
+import c128  # noqa: E402
+import screencopy  # noqa: E402
 
 COLS, ROWS = 40, 25
 VIC_CTRL1 = 0xD011  # bit 5 set => bitmap mode
@@ -47,26 +55,30 @@ def to_ascii(code, lower):
     return "#"  # graphics
 
 
-def sgr(fg, bg):
-    r, g, b = PALETTE[fg]
+def sgr(fg, bg, palette=PALETTE):
+    r, g, b = palette[fg]
     out = f"\x1b[38;2;{r};{g};{b}"
     if bg is not None:
-        r, g, b = PALETTE[bg]
+        r, g, b = palette[bg]
         out += f";48;2;{r};{g};{b}"
     return out + "m"
 
 
 def ansi_row(codes, colors, bg, lower, with_bg):
+    return ansi_cells([(to_ascii(code, lower), color & 0x0F, code & 0x80) for code, color in zip(codes, colors)],
+                      bg, with_bg)
+
+
+def ansi_cells(cells, bg, with_bg, palette=PALETTE):
+    """One line from its cells: (character, color, reverse video)."""
     out, cur = [], None
-    for code, color in zip(codes, colors):
-        fg, cell_bg = color & 0x0F, bg
-        if code & 0x80:  # reverse video
-            fg, cell_bg = cell_bg, fg
+    for char, color, reverse in cells:
+        fg, cell_bg = (bg, color) if reverse else (color, bg)
         style = (fg, cell_bg if with_bg else None)
         if style != cur:
-            out.append(sgr(*style))
+            out.append(sgr(*style, palette))
             cur = style
-        out.append(to_ascii(code, lower))
+        out.append(char)
     line = "".join(out)
     if not with_bg:
         line = line.rstrip(" ")  # drop trailing spaces (an SGR may follow them)
@@ -74,29 +86,65 @@ def ansi_row(codes, colors, bg, lower, with_bg):
     return line + "\x1b[0m"
 
 
+def rows_80(tr, charset="auto", ansi=False, with_bg=True, timeout=2.0):
+    """The C128's 80-column screen as lines of text, and as c128.read_screen() gives it. Each character there has its own
+    letter set, which 'auto' goes by."""
+    scr = c128.read_screen(tr, with_attrs=ansi or charset == "auto", timeout=timeout)
+    lines = []
+    for y, codes in enumerate(scr.codes):
+        attrs = scr.attrs[y] if scr.attrs else bytes(len(codes))
+        chars = [to_ascii(c, bool(a & 0x80) if charset == "auto" else charset == "lower") for c, a in zip(codes, attrs)]
+        if ansi:
+            cells = [(ch, a & 0x0F, bool(c & 0x80) ^ bool(a & 0x40) ^ scr.reverse)
+                     for ch, c, a in zip(chars, codes, attrs)]
+            lines.append(ansi_cells(cells, scr.background, with_bg, c128.PALETTE))
+        else:
+            lines.append("".join(chars).rstrip())
+    return lines, scr
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("-c", "--charset", choices=["auto", "upper", "lower"], default="auto")
     ap.add_argument("-a", "--ansi", action="store_true", help="color output with ANSI escapes")
     ap.add_argument("-b", "--no-background", action="store_true", help="with -a: omit the background color")
+    ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
+                    help="which screen of a C128 in 128 mode (default: the one it prints to)")
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     try:
         with TR(*split_host(a.host)) as tr:
-            if tr.read_vic(VIC_CTRL1) & 0x20:
+            tr = screencopy.view(tr, a.columns)
+            if c128.uses_80_columns(tr, a.columns):
+                print("\n".join(rows_80(tr, a.charset, a.ansi, not a.no_background)[0]))
+                return 0
+            is_c128 = tr.is_c128()
+            if is_c128:
+                regs = c128.read_vic(tr)
+                ctrl1, memctl, bg = (regs[r - 0xD000] for r in (VIC_CTRL1, VIC_MEMCTL, BG_COLOR))
+                porta = c128.read_io(tr, CIA2_PORTA, 1)[0]
+            else:
+                ctrl1 = tr.read_vic(VIC_CTRL1)
+            if ctrl1 & 0x20:
                 print("trscreendump: VIC is in bitmap mode; not a text screen", file=sys.stderr)
                 return 1
-            memctl = tr.read_vic(VIC_MEMCTL)
-            bank = 3 - (tr.read_mem(CIA2_PORTA, 1)[0] & 0x03)
+            if not is_c128:
+                memctl = tr.read_vic(VIC_MEMCTL)
+                porta = tr.read_mem(CIA2_PORTA, 1)[0]
+            bank = 3 - (porta & 0x03)
             addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
-            if 0xD000 <= addr < 0xE000:
+            if 0xD000 <= addr < 0xE000 and not tr.sees_ram:
                 # The VIC sees RAM here, but DMA reads would return the I/O registers.
                 print(f"trscreendump: screen at ${addr:04x} is under I/O; can't read it", file=sys.stderr)
                 return 1
-            screen = tr.read_mem(addr, COLS * ROWS)
+            screen = tr.read_ram(addr, COLS * ROWS)
             if a.ansi:
-                colors = tr.read_mem(COLOR_RAM, COLS * ROWS)
-                bg = tr.read_vic(BG_COLOR) & 0x0F
+                if is_c128:
+                    colors = c128.read_io(tr, COLOR_RAM, COLS * ROWS)
+                else:
+                    colors = tr.read_mem(COLOR_RAM, COLS * ROWS)
+                    bg = tr.read_vic(BG_COLOR)
+                bg &= 0x0F
             lower = bool(memctl & 0x02) if a.charset == "auto" else a.charset == "lower"
     except TRError as e:
         print(f"trscreendump: {e}", file=sys.stderr)

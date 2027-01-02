@@ -476,6 +476,18 @@ def _read_vic(self, addr):
     return v
 
 
+C128_VECTORS = bytes([0x3D, 0xFF, 0x17, 0xFF])  # RESET $FF3D, IRQ $FF17; in C64 mode $FCE2 and $FF48
+
+
+def _is_c128(self):
+    """Is this a C128 in 128 mode? (TR+ only)
+
+    Told by the CPU vectors at $FFFC, which the C128's KERNAL has both in ROM and in the RAM under it.
+    Anything else, including a C128 in 64 mode, counts as a C64.
+    """
+    return self.read_mem(0xFFFC, 4) == C128_VECTORS
+
+
 def _write_mem(self, addr, data):
     """DMA-write C64 memory (TR+ only)."""
     _check_range(addr, len(data))
@@ -503,7 +515,11 @@ TR.reset = _reset
 TR.version = _version
 TR.pause = _pause
 TR.read_mem = _read_mem
+TR.read_ram = _read_mem
 TR.read_vic = _read_vic
+TR.is_c128 = _is_c128
+TR.gives_screen = None  # whether it answers ReadScreen, once that is known: see screencopy.py
+TR.sees_ram = False  # DMA gets the ROMs and the chips where the program has them: see screencopy.py
 TR.write_mem = _write_mem
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Live C64 text screen with keyboard passthrough (TR+ only).
+"""Live C64 or C128 text screen with keyboard passthrough (TR+ only).
 
-usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-H HOST[:PORT]]
+usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
 Repeats: draw the screen as trscreendump -a does, then wait up to SECONDS (default 0.5) for a
 key on this terminal. A key is typed on the C64 as trtype would (arrows, Return, Backspace=DEL,
 Home, F1-F8 are mapped) and the screen is redrawn at once; on timeout it is just redrawn.
@@ -18,6 +18,10 @@ In hires or multicolor bitmap mode the screen is captured as trscreenshot does a
 picture with the iTerm2 inline-image escape (OSC 1337; iTerm2, WezTerm and others support it),
 scaled to fit the terminal; it's redrawn only when it changes. -S sets the PNG pixel scale
 (default 3). --no-image shows a one-line message for bitmap mode instead.
+On a C128 in 128 mode this follows the screen the KERNAL prints to, 40 or 80 columns, or stays
+with the one picked with -w. See trscreendump for how the 80 columns are read, and its limits.
+When the TR's end of the connection has a copy of the screen (see ReadScreen in the README), the
+screen comes from that, and the C64's memory is only written, for the keys.
 """
 import argparse
 import base64
@@ -33,7 +37,9 @@ import tty
 here = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, here)
 from trlib import TR, TRError, split_host  # noqa: E402
+import c128  # noqa: E402
 import c64img  # noqa: E402
+import screencopy  # noqa: E402
 
 class ScreenError(TRError):
     """The C64 is in a state we can't show; the connection itself is fine."""
@@ -54,6 +60,16 @@ class Bitmap:
             edge = [[self.border] * len(rows[0])] * self.pad_y
             rows = edge + rows + edge
         return c64img.png_bytes(rows, scale, level=6)
+
+
+class Bitmap80:
+    """The 80-column chip's bitmap, from a copy of its registers and memory."""
+
+    def __init__(self, regs, mem):
+        self.key = self.regs, self.mem = regs, mem
+
+    def png(self, scale):
+        return c64img.png_bytes(c128.bitmap_rows(self.regs, self.mem), max(1, scale // 2), level=6, palette=c128.PALETTE, tall=2)
 
 
 def _load(name):
@@ -78,11 +94,26 @@ RETURN_DISCONNECT = (b"\n", b"\x1b[13;5u", b"\x1b[27;5;13~")
 ISTOP, STUB = 0x0328, 0x033C  # KERNAL STOP-check vector; cassette buffer, used for a stub
 # LDA #$7F / STA $91 / JMP $F6ED: the normal STOP check, but as if RUN/STOP were held down
 STUB_CODE = bytes([0xA9, 0x7F, 0x85, 0x91, 0x4C, 0xED, 0xF6])
+# A C128 in 128 mode: the KERNAL's routine is at $F66E, and $033C is in use. The stub goes in the tape buffer there,
+# with the same low byte as the routine, so that only the vector's high byte changes.
+ISTOP_128, STUB_128 = 0xF66E, 0x0B6E
 
 
 def stop(tr, hold=0.2):
     """Press RUN/STOP for a moment. $91 is rewritten by every keyboard-scan IRQ, so instead
     point the STOP vector at a stub that reports the key down, then put the vector back."""
+    if tr.is_c128():
+        if tr.read_mem(ISTOP, 2) != bytes([ISTOP_128 & 0xFF, ISTOP_128 >> 8]):
+            return  # a program handles the key itself
+        code = STUB_CODE[:5] + bytes([ISTOP_128 & 0xFF, ISTOP_128 >> 8])
+        saved = tr.read_mem(STUB_128, len(code))
+        tr.write_mem(STUB_128, code)
+        tr.write_mem(ISTOP + 1, bytes([STUB_128 >> 8]))
+        time.sleep(hold)
+        tr.write_mem(ISTOP + 1, bytes([ISTOP_128 >> 8]))
+        time.sleep(0.05)  # it may be running
+        tr.write_mem(STUB_128, saved)
+        return
     tr.write_mem(STUB, STUB_CODE)
     tr.write_mem(ISTOP, bytes([STUB & 0xFF, STUB >> 8]))
     time.sleep(hold)
@@ -142,6 +173,8 @@ def main():
     ap.add_argument("--no-image", action="store_true",
                     help="don't show bitmap screens as inline images, just say so")
     ap.add_argument("-c", "--charset", choices=["auto", "upper", "lower"], default="auto")
+    ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
+                    help="which screen of a C128 in 128 mode (default: the one it prints to)")
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     if a.disconnect_wait < 0:
@@ -175,41 +208,74 @@ def main():
         return case["shown"]
 
     def snapshot(tr):
+        try:
+            tr = screencopy.view(tr, a.columns)
+            return snapshot_128(tr) if tr.is_c128() else snapshot_64(tr)
+        except (c128.C128Error, screencopy.CopyError) as e:
+            raise ScreenError(str(e))
+
+    def snapshot_128(tr):
+        if c128.uses_80_columns(tr, a.columns):
+            if tr.sees_ram and tr.vdc[0][25] & 0x80:
+                if a.no_image:
+                    raise ScreenError("the 80-column screen is in bitmap mode; not a text screen")
+                return Bitmap80(*tr.vdc)
+            rows, scr = dump.rows_80(tr, a.charset, True, not a.no_background, timeout=0.5)
+            if a.hb or a.vb:  # this chip has no border color of its own: it shows the background there
+                rows = add_border(rows, c128.PALETTE[scr.background], scr.cols)
+            return rows
+        regs = c128.read_vic(tr, "bitmap")
+        border = regs[BORDER_COLOR - 0xD000]
+        if regs[dump.VIC_CTRL1 - 0xD000] & 0x20:
+            return bitmap(tr, lambda: border)
+        return text(tr, regs[dump.VIC_MEMCTL - 0xD000], c128.read_io(tr, dump.CIA2_PORTA, 1)[0],
+                    lambda n: c128.read_io(tr, dump.COLOR_RAM, n), lambda: regs[dump.BG_COLOR - 0xD000],
+                    lambda: border)
+
+    def snapshot_64(tr):
+        if a.columns == "80":
+            raise ScreenError("not a C128 in 128 mode, so there is no 80-column screen")
         if tr.read_vic(dump.VIC_CTRL1) & 0x20:
-            if a.no_image:
-                raise ScreenError("VIC is in bitmap mode; not a text screen")
-            try:
-                kind, data, _, _ = shot.capture(tr, lambda m: None)
-            except shot.CaptureError as e:
-                raise ScreenError(str(e))
-            border = tr.read_vic(BORDER_COLOR) & 0x0F if a.hb or a.vb else 0
-            return Bitmap(kind, data, border, a.hb * 8, a.vb * 8)
+            return bitmap(tr, lambda: tr.read_vic(BORDER_COLOR))
         memctl = tr.read_vic(dump.VIC_MEMCTL)
-        bank = 3 - (tr.read_mem(dump.CIA2_PORTA, 1)[0] & 0x03)
+        return text(tr, memctl, tr.read_mem(dump.CIA2_PORTA, 1)[0], lambda n: tr.read_mem(dump.COLOR_RAM, n),
+                    lambda: tr.read_vic(dump.BG_COLOR), lambda: tr.read_vic(BORDER_COLOR))
+
+    def bitmap(tr, border):
+        if a.no_image:
+            raise ScreenError("VIC is in bitmap mode; not a text screen")
+        try:
+            kind, data, _, _ = shot.capture(tr, lambda m: None)
+        except shot.CaptureError as e:
+            raise ScreenError(str(e))
+        return Bitmap(kind, data, border() & 0x0F if a.hb or a.vb else 0, a.hb * 8, a.vb * 8)
+
+    def text(tr, memctl, porta, read_colors, background, border):
+        bank = 3 - (porta & 0x03)
         addr = bank * 0x4000 + ((memctl >> 4) & 0x0F) * 0x400
-        if 0xD000 <= addr < 0xE000:
+        if 0xD000 <= addr < 0xE000 and not tr.sees_ram:
             raise ScreenError(f"screen at ${addr:04x} is under I/O; can't read it")
         n = dump.COLS * dump.ROWS
-        screen = tr.read_mem(addr, n)
-        colors = tr.read_mem(dump.COLOR_RAM, n)
-        bg = tr.read_vic(dump.BG_COLOR) & 0x0F
+        screen = tr.read_ram(addr, n)
+        colors = read_colors(n)
+        bg = background() & 0x0F
         lower = charset(memctl)
         rows = []
         for r in range(dump.ROWS):
             sl = slice(r * dump.COLS, (r + 1) * dump.COLS)
             rows.append(dump.ansi_row(screen[sl], colors[sl], bg, lower, not a.no_background))
         if a.hb or a.vb:
-            rows = add_border(rows, tr.read_vic(BORDER_COLOR) & 0x0F)
+            rows = add_border(rows, dump.PALETTE[border() & 0x0F], dump.COLS)
         return rows
 
-    def add_border(rows, color):
-        r, g, b = dump.PALETTE[color]
+    def add_border(rows, rgb, cols):
+        r, g, b = rgb
         block = lambda n: f"\x1b[48;2;{r};{g};{b}m{' ' * n}\x1b[0m"
-        edge = block(dump.COLS + 2 * a.hb)
+        edge = block(cols + 2 * a.hb)
         out = [edge] * a.vb
         for row in rows:
             # clear to end of line first (rows may be trimmed), then place the right edge by column
-            out.append(block(a.hb) + row + "\x1b[0m\x1b[K" + f"\x1b[{a.hb + dump.COLS + 1}G" + block(a.hb))
+            out.append(block(a.hb) + row + "\x1b[0m\x1b[K" + f"\x1b[{a.hb + cols + 1}G" + block(a.hb))
         return out + [edge] * a.vb
 
     fd = sys.stdin.fileno()
@@ -238,7 +304,7 @@ def main():
                         # e.g. "unexpected reply": the reply stream is out of step, so start over
                         broken = True
                         rows = [str(e)]
-                if isinstance(rows, Bitmap):
+                if isinstance(rows, (Bitmap, Bitmap80)):
                     cols, lines = os.get_terminal_size(out.fileno())
                     key = (rows.key, cols, lines)
                     if key != shown:

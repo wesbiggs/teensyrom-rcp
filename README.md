@@ -91,9 +91,9 @@ cat notes.txt | ./trput - sd:/notes.txt
 | `trpeek` | `trpeek [-o file] addr [len]` | Read C64 memory by DMA. Length defaults to 256. Prints a hex dump; `-o file` writes raw bytes instead (`-` for stdout). |
 | `trpoke` | `trpoke addr byte [byte ...]` or `trpoke -f file addr` | Write bytes, or a file (`-` for stdin), into C64 memory by DMA. |
 | `trspans` | `trspans [-s slice] [-g gap] span...` | Write up to 64 memory regions in one DMA job (TR+ only). A span is `ADDR:FILE` or `ADDR=b1,b2,...`. Each DMA moves at most `-s` bytes (0 = whole span, max 255) and the C64 runs for `-g` microseconds (0-255) between slices, so interrupt-driven code isn't starved; smaller slices and longer gaps are gentler but slower. Limits: 64 KiB total, 1024 slices, nothing in `$DE00`-`$DFFF`. Refused while REU emulation runs or the C64 is paused. Needs span-capable firmware (older firmware answers `Unk cmd`). |
-| `trscreendump` | `trscreendump [-a [-b]] [-c auto\|upper\|lower]` | Print the 40x25 text screen as ASCII, one line per row with trailing spaces trimmed. Fails if the VIC is in bitmap mode (`$D011`). Finds the screen address from the VIC bank (`$DD00`) and screen pointer (`$D018`). Reverse video is shown as normal text, graphics characters become `#`, and `£`/arrows become `[ \ ] ^ _`. `-c` picks the letter set; the default `auto` reads `$D018`. Refuses a screen located under I/O (`$D000`-`$DFFF`). `-a` adds color as 24-bit ANSI escapes in the C64 palette: foreground from color RAM (`$D800`), background from `$D021`, reverse-video cells swapped; `-b` omits the background. The border and multicolor text mode are not shown. |
-| `trscreenshot` | `trscreenshot [-o file] [--png file] [-s n] [-f] [-p]` | Save the C64 bitmap screen as a file. Reads the VIC registers to find the mode and addresses: multicolor bitmap writes a Koala `.kla` (10003 bytes, load address `$6000`), hires bitmap writes an Art Studio `.art` (9002 bytes, load address `$2000`). Fails in text mode (use `trscreendump`) and in extended-color bitmap mode. The file defaults to `screenshot.kla`/`screenshot.art` and is not overwritten without `-f`; `-o -` writes to stdout. `--png file` also writes a PNG of the picture, scaled by `-s` (default 3). `-p` pauses the C64 during the capture. A bitmap or screen under I/O (`$D000`-`$DFFF`) is refused; one overlapping BASIC/KERNAL ROM space gets a warning, because DMA may read the ROM instead of the RAM the VIC sees. FLI, interlace and raster tricks are not captured. |
-| `trtype` | `trtype [-r] [-s] [-n] text...` | Type on the C64 by filling the KERNAL keyboard buffer (`$0277`, count at `$C6`). Special keys in braces: `{F1}`-`{F8}`, `{RETURN}`, `{DEL}`, `{INST}`, `{HOME}`, `{CLR}`, `{UP}`, `{DOWN}`, `{LEFT}`, `{RIGHT}`, `{SPACE}`, or a raw PETSCII code such as `{147}`; `{{` and `}}` are literal braces; a newline is Return. `-r` presses Return at the end, `-s` sends upper-case letters shifted (default: all letters as unshifted keys, so `RUN` and `run` both work), `-n` prints the PETSCII codes without sending. Sends 10 keys at a time, waiting for the C64 to consume them. Only works for programs that read keys through the KERNAL. |
+| `trscreendump` | `trscreendump [-a [-b]] [-c auto\|upper\|lower] [-w auto\|40\|80]` | Print the text screen (40x25, or a C128's 80 columns, see below) as ASCII, one line per row with trailing spaces trimmed. Fails if the VIC is in bitmap mode (`$D011`). Finds the screen address from the VIC bank (`$DD00`) and screen pointer (`$D018`). Reverse video is shown as normal text, graphics characters become `#`, and `£`/arrows become `[ \ ] ^ _`. `-c` picks the letter set; the default `auto` reads `$D018`. Refuses a screen located under I/O (`$D000`-`$DFFF`). `-a` adds color as 24-bit ANSI escapes in the C64 palette: foreground from color RAM (`$D800`), background from `$D021`, reverse-video cells swapped; `-b` omits the background. The border and multicolor text mode are not shown. |
+| `trscreenshot` | `trscreenshot [-o file] [--png file] [-s n] [-f] [-p]` | Save the C64 bitmap screen as a file. Reads the VIC registers to find the mode and addresses: multicolor bitmap writes a Koala `.kla` (10003 bytes, load address `$6000`), hires bitmap writes an Art Studio `.art` (9002 bytes, load address `$2000`). Fails in text mode (use `trscreendump`) and in extended-color bitmap mode. The file defaults to `screenshot.kla`/`screenshot.art` and is not overwritten without `-f`; `-o -` writes to stdout. `--png file` also writes a PNG of the picture, scaled by `-s` (default 3). `-p` pauses the C64 during the capture. A bitmap or screen under I/O (`$D000`-`$DFFF`) is refused; one overlapping BASIC/KERNAL ROM space gets a warning, because DMA may read the ROM instead of the RAM the VIC sees. FLI, interlace and raster tricks are not captured. On a C128 in 128 mode, see below. |
+| `trtype` | `trtype [-r] [-s] [-n] [-m auto\|64\|128] text...` | Type on the C64 or C128 by filling the KERNAL keyboard buffer (`$0277`, count at `$C6`; in 128 mode `$034A` and `$D0`). By default it peeks at the CPU vectors (`$FFFC`) first to see whether a C128 is in 128 mode; `-m 64` or `-m 128` skips that. In 128 mode `{F1}`-`{F8}` arrive as plain key codes, not as the strings BASIC 7 has on those keys. Special keys in braces: `{F1}`-`{F8}`, `{RETURN}`, `{DEL}`, `{INST}`, `{HOME}`, `{CLR}`, `{UP}`, `{DOWN}`, `{LEFT}`, `{RIGHT}`, `{SPACE}`, or a raw PETSCII code such as `{147}`; `{{` and `}}` are literal braces; a newline is Return. `-r` presses Return at the end, `-s` sends upper-case letters shifted (default: all letters as unshifted keys, so `RUN` and `run` both work), `-n` prints the PETSCII codes without sending. Sends 10 keys at a time, waiting for the C64 to consume them. Only works for programs that read keys through the KERNAL. |
 
 ```bash
 ./trscreendump > screen.txt
@@ -107,9 +107,48 @@ cat notes.txt | ./trput - sd:/notes.txt
 
 Ranges must fit within `$0000`-`$FFFF`. Writes are sent in 4 KB chunks; reads in 256-byte chunks. The TR+ occasionally fails to answer a read, so `trpeek` and `trscreendump` retry a timed-out chunk on a new connection (up to 4 attempts).
 
+### C128 in 128 mode (TR+ only)
+
+The tools see for themselves whether a C128 is in 128 mode, from the CPU vectors at `$FFFC`. `trtype` then fills the C128's keyboard buffer, and `trscreendump` shows the screen the KERNAL prints to (bit 7 of `$D7`): 40 or 80 columns. `-w 40` or `-w 80` picks one.
+
+The 80-column chip has memory of its own that DMA can't reach. So [c128.py](c128.py) puts a small routine in front of the KERNAL's interrupt routine, which copies the screen to RAM in pieces of 250 bytes, one per interrupt (about 0.6 s for a screen with its colors), and then takes it out again. It uses `$0B00`-`$0DFF` (tape and RS-232 buffers) and puts back what was there. Limits:
+
+- The program has to keep the KERNAL's interrupt running and use BASIC or the KERNAL's ROM now and then. Otherwise the tool gives up after 2 seconds and changes nothing.
+- A program with code of its own in `$0B00`-`$0DFF` can crash.
+- In `FAST` mode (2 MHz) the C128 can crash while `trmon` runs. `trtype`'s few bytes seem to do no harm. Type `SLOW` first, or connect through something that answers [ReadScreen](#readscreen).
+- The 80-column bitmap mode (GEOS, for example) can only be had through [ReadScreen](#readscreen).
+
+`trscreenshot` takes the 40-column picture in 128 mode, whichever screen the text goes to. With `GRAPHIC 2` and `4` that includes the part behind the text. Colors of BASIC's multicolor pictures are in a color RAM that only the CPU can select, so the same routine copies them. `-p` is refused, because a C128 whose CPU is held can lose RAM contents.
+
+DMA sees what the C128's MMU shows the running program, and BASIC 7 often leaves ROM in the place of the chips at `$D000`. `trscreendump`, `trscreenshot` and `trmon` wait for a moment when the chips are there; `trpeek` doesn't.
+
+### ReadScreen
+
+Whatever answers at `TR_HOST` may know what is on the screen without reading the C64's memory: a computer that shares the TR's port between programs, for example, and also follows the C64's bus. The tools don't need to be told. `trmon`, `trscreendump` and `trscreenshot` ask for the screen with one command, and `trtype` looks the same way whether the keys have been read. The TR+ itself doesn't know the command and answers `Unk cmd`, and then the tools read the memory as described above. A copy doesn't halt the CPU, works in `FAST` mode, and also has 80-column bitmaps and screens under ROM or the chips. Keys are still written by DMA.
+
+If there is no copy any more while `trmon` runs, it says so and waits, and doesn't go back to reading the memory. What a copy has wrong, for example after a byte was missed on the bus, stays wrong until the C64 writes it again. For a C128's 40 columns it has only one of the two color RAMs, so colors of BASIC's multicolor pictures can differ.
+
+The command, on the same connection as the TR's others:
+
+1. Send `0x64F4`, and get AckToken. Anything else means that the command isn't known.
+2. Send one byte: 40 or 80 for that screen of a C128, 0 for the one it prints to.
+3. Get AckToken, the length (4 bytes, low byte first) and the data; or FailToken and a line of text if there is no copy now.
+
+The data (16-bit numbers low byte first):
+
+| Bytes | Content |
+|---|---|
+| 4 | `SCR1` |
+| 1 | Flags: 1 C128 in 128 mode, 2 it prints to the 80 columns, 4 the CPU is at 2 MHz, 8 the 80-column chip follows and not the VIC |
+| 1 | 0 |
+| 2 | Milliseconds since something came from the bus |
+| 1024 | RAM `$0000`-`$03FF` |
+| 64, 2, 16384, 1024 | Without flag 8: the VIC's registers as written, the address of its bank, the RAM of that bank, and color RAM |
+| 64, 16384 or 65536 | With flag 8: the 80-column chip's registers, and its memory |
+
 ### Live monitor (TR+ only)
 
-`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-S N] [--no-image] [-c auto|upper|lower]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
+`trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-S N] [--no-image] [-c auto|upper|lower] [-w auto|40|80]` shows the C64's 40x25 text screen live in your terminal and passes your keystrokes through to the C64. It redraws the screen as `trscreendump -a` does (truecolor, so use a terminal that supports it), then waits up to `-t` seconds (default 0.5) for a key. A key is typed on the C64 as `trtype` would, and the screen is redrawn at once; on timeout it is just redrawn. It needs a real terminal on stdin.
 
 | Key | Effect |
 |---|---|
@@ -132,6 +171,8 @@ Options: `-b` omits the background color, `--hb N` and `--vb N` add N border col
 
 In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot` does and shows it as a picture using the iTerm2 inline-image escape (`OSC 1337;File=`, supported by iTerm2, WezTerm and some others; under tmux it needs passthrough). The picture is scaled to fit the terminal window and redrawn only when it changes; `--hb`/`--vb` add the border around it, `-S N` sets the PNG pixel scale (default 3), and `--no-image` turns this off. When the C64 returns to text mode, the text screen comes back. If the screen can't be shown (the screen or bitmap sits under I/O, extended-color bitmap mode, or `--no-image`), `trmon` displays the reason in place of the screen and keeps going. After a bad reply or a reset it reconnects on its own. Keyboard input uses the KERNAL keyboard buffer, so it only works while the C64 is running something that reads the keyboard through the KERNAL.
 
+On a C128 in 128 mode, `trmon` follows the screen the KERNAL prints to, 40 or 80 columns (or the one picked with `-w`), and Ctrl-C breaks BASIC 7 programs too. Reading the 80 columns takes about 0.6 s and up to a third of the C128's time while it lasts, so give a longer `-t` if a program has to run at full speed.
+
 **Warning:** `trmon` doesn't play well with the TR+ launching programs, possibly because the necessary PEEKs steal too many cycles. Exit `trmon` and use `trrun` instead, or try `Ctrl-J` or `Ctrl-\ <key>` with the `-d` option as noted above.
 
 ### Utilities
@@ -149,6 +190,8 @@ In hires or multicolor bitmap mode, `trmon` captures the screen as `trscreenshot
 
 [c64img.py](c64img.py) decodes Koala/Art files and writes PNGs (standard library only).
 
+[c128.py](c128.py) reads the C128's chips and its 80-column screen. [screencopy.py](screencopy.py) gets the screen with [ReadScreen](#readscreen).
+
 [trlib.py](trlib.py) holds the protocol client (`TR` class, over TCP or, for a host that is a `/dev/...` path, USB serial: `list_dir`, `list_all`, `get_file`, `put_file`, `delete_file`, `copy_file`, `launch`, `reset`, `version`, `pause`, `read_mem`, `write_mem`) and is easy to reuse from your own scripts:
 
 ```python
@@ -165,7 +208,7 @@ with TR() as tr:
 - **Directories:** the protocol has no make-directory, remove-directory or rename command. Folders are created as a side effect of `trput`, `trcp` and `trmv`, and cannot be removed remotely.
 - **Protocol doc gaps:** `trcp` sends a storage-type byte before the paths that the protocol document omits; this was taken from the firmware source.
 - **Not implemented:** only the deprecated JSON directory listing (`0x64DD`); everything else in the protocol has a command (ping and debug are left out on purpose).
-- **Status:** developed against a TR+ on firmware v0.8. Verified on the real device: `trls`, `trget`, `trput`, `trrm`, `trcp`, `trmv` (SD card and USB drive), `trstat`, `trpeek`, `trpoke`, `trpause`, `trtype` (F3), `trscreendump`. `trspans` was tried and firmware v0.8 does not have the span command (it answers `Unk cmd: 0x64fc`, which `trspans` reports as "firmware doesn't support span writes"); its encoding was checked only against a mock, so it needs newer firmware to be proven. Also checked only against mocks: `trsid`, `trcolor`, `trscreenshot` graphics modes, and the `trrun` handshake and SID verdict. Not tried: `trreset`, and a real launch with `trrun`. `trls tr:/` was tried and stalls (see above); after it and a launch of a nonexistent `tr:` item, the test TR+ stopped answering reads of more than about 200 bytes until it was power-cycled, so avoid both on a machine you care about.
+- **Status:** developed against a TR+ on firmware v0.8. Verified on the real device: `trls`, `trget`, `trput`, `trrm`, `trcp`, `trmv` (SD card and USB drive), `trstat`, `trpeek`, `trpoke`, `trpause`, `trtype` (F3), `trscreendump`. `trspans` was tried and firmware v0.8 does not have the span command (it answers `Unk cmd: 0x64fc`, which `trspans` reports as "firmware doesn't support span writes"); its encoding was checked only against a mock, so it needs newer firmware to be proven. Also checked only against mocks: `trsid`, `trcolor`, `trscreenshot` graphics modes, and the `trrun` handshake and SID verdict. The 128 mode support works with 40 columns on a real C128; reading the 80 columns was fixed after a first try there, and the fix was checked only on an emulated one (VICE) so far. Not tried: `trreset`, and a real launch with `trrun`. `trls tr:/` was tried and stalls (see above); after it and a launch of a nonexistent `tr:` item, the test TR+ stopped answering reads of more than about 200 bytes until it was power-cycled, so avoid both on a machine you care about.
 
 ## License
 
