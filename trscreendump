@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dump the C64 or C128 text screen to stdout as ASCII (TR+ only).
 
-usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-w auto|40|80] [-C HOST[:PORT]] [-H HOST[:PORT]]
+usage: trscreendump [-a [-b]] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
 Fails if the VIC is in bitmap mode. Otherwise finds the screen RAM address from the VIC bank
 ($DD00) and screen pointer ($D018), reads the 1000 bytes via DMA and converts screen codes to
 ASCII, one line per row with trailing spaces trimmed. Reverse video is shown as normal text; graphics characters become '#'. -c picks the character
@@ -15,10 +15,9 @@ On a C128 in 128 mode, the screen is the one the KERNAL prints to: 40 columns as
 a small routine is put into the C128's interrupt for a moment to copy them (see c128.py); it uses
 $0B00-$0DFF and puts back what was there. It needs a program that keeps the KERNAL's interrupt
 running and uses BASIC or the KERNAL now and then; others can't be read.
-None of that is needed when a screen server has a copy of the screen: see -C, and the README.
+None of that happens when the TR's end of the connection has a copy of the screen: see ReadScreen in the README.
 """
 import argparse
-import contextlib
 import os
 import sys
 
@@ -111,12 +110,11 @@ def main():
     ap.add_argument("-b", "--no-background", action="store_true", help="with -a: omit the background color")
     ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
                     help="which screen of a C128 in 128 mode (default: the one it prints to)")
-    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     try:
-        server, copy = screencopy.find(a.copy, a.host, a.columns)
-        with contextlib.nullcontext(copy) if server else TR(*split_host(a.host)) as tr:
+        with TR(*split_host(a.host)) as tr:
+            tr = screencopy.view(tr, a.columns)
             if c128.uses_80_columns(tr, a.columns):
                 print("\n".join(rows_80(tr, a.charset, a.ansi, not a.no_background)[0]))
                 return 0

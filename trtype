@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Type text on the C64 or C128 by filling its KERNAL keyboard buffer (TR+ only).
 
-usage: trtype [-r] [-s] [-n] [-m auto|64|128] [-C HOST[:PORT]] [-H HOST[:PORT]] TEXT...      e.g. trtype -r 'load"*",8'
+usage: trtype [-r] [-s] [-n] [-m auto|64|128] [-H HOST[:PORT]] TEXT...      e.g. trtype -r 'load"*",8'
 TEXT is ASCII (use '-' to read stdin). Special keys go in braces: {F1}..{F8} {RETURN} {DEL}
 {INST} {HOME} {CLR} {UP} {DOWN} {LEFT} {RIGHT} {SPACE}, or a raw PETSCII code like {147}.
 Write {{ and }} for literal braces. A newline (or a typed \\n) is Return.
@@ -84,31 +84,28 @@ def encode(text, shift_upper=False):
     return out
 
 
-def wait_empty(tr, timeout, count_addr, server=None):
+def wait_empty(tr, timeout, count_addr):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if (server.get("40") if server else tr).read_mem(count_addr, 1)[0] == 0:
+        if screencopy.view(tr, "40").read_mem(count_addr, 1)[0] == 0:
             return
         time.sleep(0.03)
     tr.write_mem(count_addr, b"\0")  # drop what is left
     raise TRError("keyboard buffer is not draining (is a program reading keys via the KERNAL?)")
 
 
-def type_codes(tr, codes, timeout=5.0, mode="auto", server=None):
-    """server: a screencopy.Server to look at the buffer with, instead of reading the C64's memory."""
+def type_codes(tr, codes, timeout=5.0, mode="auto"):
     if not codes:
         return
-    if mode == "auto" and server:
-        mode = "128" if server.get("40").c128_mode else "64"
     if mode == "auto":
-        mode = "128" if tr.is_c128() else "64"
+        mode = "128" if screencopy.view(tr, "40").is_c128() else "64"
     buf_addr, count_addr = BUFFERS[mode]
     for i in range(0, len(codes), BUFSIZE):
         batch = bytes(codes[i:i + BUFSIZE])
-        wait_empty(tr, timeout, count_addr, server)
+        wait_empty(tr, timeout, count_addr)
         tr.write_mem(buf_addr, batch)  # data first,
         tr.write_mem(count_addr, bytes([len(batch)]))  # then the count
-        if server:
+        if tr.gives_screen:
             time.sleep(0.05)  # for the copy to get that
 
 
@@ -120,7 +117,6 @@ def main():
     ap.add_argument("-n", "--dry-run", action="store_true", help="print the PETSCII codes, send nothing")
     ap.add_argument("-m", "--mode", choices=["auto", "64", "128"], default="auto",
                     help="keyboard buffer to fill: the C64's, or that of a C128 in 128 mode (default: look which it is)")
-    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     text = sys.stdin.read() if a.text == ["-"] else " ".join(a.text)
@@ -129,9 +125,8 @@ def main():
         if a.dry_run:
             print(" ".join(map(str, codes)))
             return 0
-        server, _ = screencopy.find(a.copy, a.host)
         with TR(*split_host(a.host)) as tr:
-            type_codes(tr, codes, mode=a.mode, server=server)
+            type_codes(tr, codes, mode=a.mode)
     except (ValueError, TRError) as e:
         print(f"trtype: {e}", file=sys.stderr)
         return 1

@@ -1,20 +1,15 @@
-"""The screen from a server that keeps a copy of it, without reading the C64's memory (stdlib only).
+"""The screen as a copy, in one reply, without reading the C64's memory (stdlib only).
 
-Reading by DMA halts the CPU, can't reach a C128's 80-column chip, and can crash a C128 at 2 MHz. A computer that
-follows the C64's bus knows what is on the screen anyway. This asks it, with GET /screen (see "Screen server" in
-README.md for the format), and gives the answer the methods of trlib.TR that the tools read the screen with.
+Reading by DMA halts the CPU, can't reach a C128's 80-column chip, and can crash a C128 at 2 MHz. Whatever is at the
+other end of the connection may know what is on the screen without that, for example by following the C64's bus. The
+ReadScreen command asks for it (see "ReadScreen" in README.md); if it isn't known there, the memory is read instead.
+view() decides that, and what it returns has the methods of trlib.TR that the tools read the screen with.
 """
-import os
 import struct
-import urllib.error
-import urllib.request
 
-from trlib import TRError, is_serial, split_host
+from trlib import ACK, TRError
 
-PORT = 6586
-STALE = 2000  # ms without news from the C64, after which the copy isn't taken for the screen
-OPTION_HELP = ("server with a copy of the screen: host[:port], or none (default: $TR_SCREEN, or else port 6586 of the "
-               "TR's host if there is one)")
+READ_SCREEN = 0x64F4
 
 
 class CopyError(TRError):
@@ -30,7 +25,7 @@ class Copy:
         try:
             magic, flags, self.age = struct.unpack_from("<4sBxH", data)
             if magic != b"SCR1":
-                raise CopyError("the screen server's answer is in an unknown format")
+                raise CopyError("the copy of the screen is in an unknown format")
             self.c128_mode, self.prints_to_80, self.fast = bool(flags & 1), bool(flags & 2), bool(flags & 4)
             self.low, at = data[8:1032], 1032
             self.vdc = None
@@ -44,7 +39,7 @@ class Copy:
         except struct.error:
             whole = False
         if not whole:
-            raise CopyError("the screen server's answer is cut short")
+            raise CopyError("the copy of the screen is cut short")
 
     def is_c128(self):
         return self.c128_mode
@@ -74,45 +69,43 @@ class Copy:
         return self.read_mem(addr, 1)[0]
 
 
-class Server:
-    def __init__(self, host, port, timeout=3.0):
-        self.name, self.timeout = f"{host}:{port}", timeout
-        # Never through a proxy: this is a machine on the same network
-        self.open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-
-    def get(self, columns="auto"):
-        """A fresh copy of the screen; columns picks one of a C128's."""
+def _ask(tr, columns):
+    """The reply to ReadScreen, or None if the command isn't known. CopyError: known, but there is no copy now."""
+    tr.sock.sendall(struct.pack(">H", READ_SCREEN))
+    (token,) = struct.unpack("<H", tr._recv(2))
+    if token != ACK:  # "Unk cmd", or a refusal
         try:
-            with self.open(f"http://{self.name}/screen?columns={columns}", timeout=self.timeout) as reply:
-                copy = Copy(reply.read())
-        except urllib.error.HTTPError as e:
-            raise CopyError("the screen server hasn't heard from the C64 yet" if e.code == 503
-                            else f"the screen server answers: {e}") from e
-        except OSError as e:
-            raise CopyError(f"no answer from the screen server {self.name}: {getattr(e, 'reason', e)}") from e
-        if copy.age > STALE:
-            raise CopyError("the screen server doesn't hear from the C64")
-        return copy
-
-
-def find(option, host, columns="auto"):
-    """The server to use and a first copy from it, or (None, None) to read the C64's memory instead.
-
-    option is the one that was asked for, if any: then it has to work. Otherwise a server on the TR's own host is
-    taken if it is there, which is the case when the TR is reached through the computer that follows the bus.
-    """
-    asked = option or os.environ.get("TR_SCREEN")
-    if asked == "none":
-        return None, None
-    if asked:
-        name, port = split_host(asked)
-        server = Server(name, int(port or PORT))
-        return server, server.get(columns)
-    name = split_host(host)[0] or os.environ.get("TR_HOST")
-    if not name:
-        return None, None
-    server = Server("localhost" if is_serial(name) else name, PORT, timeout=1.0)
+            tr._fail_text()
+        finally:
+            tr.sock.settimeout(tr.timeout)
+        tr.reconnect()  # some close the connection after that
+        return None
+    tr.sock.sendall(bytes([0 if columns == "auto" else int(columns)]))
     try:
-        return server, server.get(columns)
+        tr._expect_ack("screen")
+    except TRError as e:
+        tr.sock.settimeout(tr.timeout)
+        raise CopyError(str(e)) from e
+    return tr._recv(struct.unpack("<I", tr._recv(4))[0])
+
+
+def view(tr, columns="auto"):
+    """What to read the screen from: a fresh Copy, or tr itself if there is none to be had.
+
+    columns picks one of a C128's screens. After one copy has come over this TR, CopyError is raised when there is
+    none: reading the memory instead could crash a C128 in FAST mode that was fine until then.
+    """
+    if tr.gives_screen is False:
+        return tr
+    try:
+        data = _ask(tr, columns)
     except CopyError:
-        return None, None
+        if tr.gives_screen:
+            raise
+        return tr  # it may have one later
+    if data is None:
+        tr.gives_screen = False
+        return tr
+    copy = Copy(data)
+    tr.gives_screen = True
+    return copy

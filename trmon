@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live C64 or C128 text screen with keyboard passthrough (TR+ only).
 
-usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-w auto|40|80] [-C HOST[:PORT]] [-H HOST[:PORT]]
+usage: trmon [-t SECONDS] [-d SECONDS] [-b] [-s] [--hb N] [--vb N] [-g] [-c auto|upper|lower] [-w auto|40|80] [-H HOST[:PORT]]
 Repeats: draw the screen as trscreendump -a does, then wait up to SECONDS (default 0.5) for a
 key on this terminal. A key is typed on the C64 as trtype would (arrows, Return, Backspace=DEL,
 Home, F1-F8 are mapped) and the screen is redrawn at once; on timeout it is just redrawn.
@@ -20,8 +20,8 @@ scaled to fit the terminal; it's redrawn only when it changes. -S sets the PNG p
 (default 3). --no-image shows a one-line message for bitmap mode instead.
 On a C128 in 128 mode this follows the screen the KERNAL prints to, 40 or 80 columns, or stays
 with the one picked with -w. See trscreendump for how the 80 columns are read, and its limits.
-With a screen server (see -C, and the README) the screen comes from its copy, and the C64's
-memory is only written, for the keys.
+When the TR's end of the connection has a copy of the screen (see ReadScreen in the README), the
+screen comes from that, and the C64's memory is only written, for the keys.
 """
 import argparse
 import base64
@@ -175,7 +175,6 @@ def main():
     ap.add_argument("-c", "--charset", choices=["auto", "upper", "lower"], default="auto")
     ap.add_argument("-w", "--columns", choices=["auto", "40", "80"], default="auto",
                     help="which screen of a C128 in 128 mode (default: the one it prints to)")
-    ap.add_argument("-C", "--copy", metavar="HOST[:PORT]", help=screencopy.OPTION_HELP)
     ap.add_argument("-H", "--host", help="host[:port] (required unless $TR_HOST is set; port defaults to 2112)")
     a = ap.parse_args()
     if a.disconnect_wait < 0:
@@ -209,14 +208,10 @@ def main():
         return case["shown"]
 
     def snapshot(tr):
-        if server:
-            try:
-                tr = server.get(a.columns)
-            except screencopy.CopyError as e:  # no reading by DMA instead: that could crash a C128 in FAST mode
-                raise ScreenError(str(e))
         try:
+            tr = screencopy.view(tr, a.columns)
             return snapshot_128(tr) if tr.is_c128() else snapshot_64(tr)
-        except c128.C128Error as e:
+        except (c128.C128Error, screencopy.CopyError) as e:
             raise ScreenError(str(e))
 
     def snapshot_128(tr):
@@ -287,7 +282,6 @@ def main():
     old = termios.tcgetattr(fd)
     out = sys.stdout
     try:
-        server, _ = screencopy.find(a.copy, a.host, a.columns)
         with TR(*split_host(a.host)) as tr:
             tty.setraw(fd)
             out.write("\x1b[?1049h\x1b[?25l\x1b[2J")  # alternate screen, hide cursor
@@ -347,7 +341,7 @@ def main():
                         continue  # unmappable key: cancel
                 if disconnect:
                     try:
-                        type_codes(tr, disconnect, timeout=1.0, server=server)
+                        type_codes(tr, disconnect, timeout=1.0)
                     except (TRError, OSError):
                         pass
                     tr.close()
@@ -369,7 +363,7 @@ def main():
                     try:
                         if INTR in data:
                             stop(tr)
-                        type_codes(tr, codes, timeout=1.0, server=server)
+                        type_codes(tr, codes, timeout=1.0)
                     except (TRError, OSError):
                         broken = True  # reconnect before the next redraw
     except TRError as e:

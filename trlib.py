@@ -518,6 +518,7 @@ TR.read_mem = _read_mem
 TR.read_ram = _read_mem
 TR.read_vic = _read_vic
 TR.is_c128 = _is_c128
+TR.gives_screen = None  # whether it answers ReadScreen, once that is known: see screencopy.py
 TR.sees_ram = False  # DMA gets the ROMs and the chips where the program has them: see screencopy.py
 TR.write_mem = _write_mem
 
